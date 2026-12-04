@@ -327,6 +327,8 @@
   .strip .tp.past { border-color: var(--faint); background: var(--surface-2); }
   .strip .tp.end { background: var(--text); border-color: var(--text); width: 16px; height: 16px; top: 5px; }
   .strip .me { position: absolute; top: 2px; width: 22px; height: 22px; margin-left: -11px; border-radius: 50%; background: var(--accent); border: 4px solid var(--surface); box-shadow: var(--shadow); }
+  .tipbtn { margin-left: auto; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); border-radius: 999px; padding: 6px 13px; min-height: 38px; font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+  .tipbtn.off { opacity: .7; }
   .said { color: var(--faint); font-size: 14px; min-height: 1.4em; margin: 0 2px 8px; }
   .dbtns { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 8px; }
   .dbtns button { min-height: 52px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; padding: 4px; }
@@ -356,7 +358,8 @@
   </div>
   <button class="recenter" id="recenter" data-action="recenter">Re-center</button>
   <div class="d-bot" id="dBot">
-    <div class="eta"><span class="t" id="dEta"></span><span class="o" id="dLeft"></span><span class="o" id="dMiles"></span></div>
+    <div class="eta"><span class="t" id="dEta"></span><span class="o" id="dLeft"></span><span class="o" id="dMiles"></span>
+      <button class="tipbtn" data-action="tips" id="tipBtn">Tips on</button></div>
     <div class="strip" id="dStrip"></div>
     <div class="said" id="dSaid"></div>
     <div class="dbtns">
@@ -380,7 +383,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -972,8 +975,8 @@ const REASSURE={ quiet:0, normal:6*60000, extra:3*60000 };
 async function startGuide(sim){
   unlockAudio();
   const r=R.routes[R.sel];
-  G={ r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
-  follow=true; $('recenter').classList.remove('on'); $('arriveBox').innerHTML=''; $('muteBtn').textContent=S.voice?'Voice on':'Voice off';
+  G={ start:Date.now(), lastTip:0, tipsUsed:{}, r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
+  follow=true; $('recenter').classList.remove('on'); setTipBtn(); $('arriveBox').innerHTML=''; $('muteBtn').textContent=S.voice?'Voice on':'Voice off';
   $('dMode').innerHTML = sim ? `<span class="modechip">Practice drive · <button data-action="speed" id="speedBtn" style="all:unset;cursor:pointer;text-decoration:underline">speed 3x</button></span>` : '';
   document.body.classList.add('driving'); $('drive').appendChild($('mapcard')); startHeaderAnim();
   buildStrip(); src('alts', EMPTY);
@@ -1017,17 +1020,54 @@ function update(p,simulated){ if(!G||G.arrived) return;
   $('sFill').style.width=(loc.along/total*100)+'%'; $('sMe').style.left=(loc.along/total*100)+'%';
   document.querySelectorAll('#dStrip .tp[data-at]').forEach(d=>d.classList.toggle('past',+d.dataset.at<loc.along));
   if (!G.paused) announce(n,s,to); }
+/* Driving tips for ADHD / neurodivergent drivers. Based on what research
+   finds hardest: attention drifting on long, dull stretches (highways most of
+   all), speed creeping up, glancing at the phone, missing oncoming cars on left
+   turns, and following too close. Short, calm, one at a time, never on the
+   "Now, turn" prompt, at most one every 6 minutes (1 minute in practice). */
+const TIPS = {
+  left:   ["Before you turn left, look for oncoming cars and people in the crosswalk. Take your time.",
+           "On the left turn, wait for a clear gap. The car behind you can wait."],
+  right:  ["Before you turn right, check for people and bikes on your right side."],
+  lanes:  ["Signal, check your mirror and your blind spot, then move over when there's room."],
+  long:   ["This is a long, steady stretch. These are the easiest places to drift. Keep your eyes moving: mirrors, then far down the road.",
+           "Quick speed check. Long straight roads make it easy to creep up.",
+           "Leave a little extra room to the car ahead. It gives you time to react."],
+  any:    ["Your phone can stay down. I'll tell you every turn.",
+           "If your mind wanders, that's normal. Just bring it back to the road ahead.",
+           "If you miss a turn, that's okay. I'll find a new way. No need to turn quickly.",
+           "A deep breath and loose shoulders. You're doing fine."],
+  night:  ["It's dark out. Give yourself extra room to the car ahead, and watch the edges of the road."],
+  hour:   ["You've been driving about an hour. A short stop is a good idea whenever it feels right."],
+  arrive: ["Look for your entrance as you get close. It's okay to drive past it and circle back."]
+};
+function tipFor(s,to){
+  if(!S.tips||!G||G.paused) return '';
+  const now=Date.now(), gap=G.sim?60000:6*60000;
+  if(now-G.start<(G.sim?20000:90000) || now-G.lastTip<gap) return '';
+  const pools=[];
+  if(now-G.start>55*60000) pools.push('hour');
+  if(s.type===10) pools.push('arrive');
+  if([0,2,4].includes(s.type)) pools.push('left');
+  if([1,3,5].includes(s.type)) pools.push('right');
+  if([12,13].includes(s.type)) pools.push('lanes');
+  if(to>4000) pools.push('long');
+  if(night) pools.push('night');
+  pools.push('any');
+  for(const k of pools) for(const t of TIPS[k]) if(!G.tipsUsed[t]){ G.tipsUsed[t]=1; G.lastTip=now; return ' '+t; }
+  return ''; }
+function setTipBtn(){ const b=$('tipBtn'); if(!b) return; b.textContent=S.tips?'Tips on':'Tips off'; b.classList.toggle('off',!S.tips); }
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
-    if(to>250&&s.type!==10){ say('Next: '+distWords(to).toLowerCase()+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)); marks().forEach(m=>{ if(m>=to*0.7) G.done[n][m]=1; }); return; } }
+    if(to>250&&s.type!==10){ say('Next: '+distWords(to).toLowerCase()+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)+tipFor(s,to)); marks().forEach(m=>{ if(m>=to*0.7) G.done[n][m]=1; }); return; } }
   const d=G.done[n]; let hit=null; for(const m of marks()) if(to<=m&&!d[m]) hit=m;
   if(hit===null){ const gap=REASSURE[S.reassure]||0;
-    if(gap&&to>800&&Date.now()-G.lastSpoke>gap) say("You're on the right road. "+distWords(to)+', '+lc(s.text)+'.');
+    if(gap&&to>800&&Date.now()-G.lastSpoke>gap) say("You're on the right road. "+distWords(to)+', '+lc(s.text)+'.'+tipFor(s,to));
     return; }
   marks().forEach(m=>{ if(m>=hit) d[m]=1; });
-  if(s.type===10){ if(hit<=MI/4) say('Your destination is coming up'+(hit===60?' now.':' soon.')); return; }
-  say(hit===60 ? 'Now, '+lc(s.text)+'.'+(s.type===7&&s.exit?' Take the '+ord(s.exit)+' exit.':'') : distWords(to)+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)); }
+  if(s.type===10){ if(hit<=MI/4) say('Your destination is coming up'+(hit===60?' now.':' soon.'+tipFor(s,to))); return; }
+  say(hit===60 ? 'Now, '+lc(s.text)+'.'+(s.type===7&&s.exit?' Take the '+ord(s.exit)+' exit.':'') : distWords(to)+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)+(hit>=MI/2?tipFor(s,to):'')); }
 function loadRoute(r){ Object.assign(G,{ r, cum:prep(r), idx:0, along:0, next:-1, done:{}, arrived:false }); R.routes=[r]; R.sel=0; drawRoutes(false); buildStrip(); }
 async function reroute(p){ G.lastReroute=Date.now(); G.off=0; say('Taking a new way. Nothing to fix. Keep going the way you are going.');
   try { loadRoute((await findRoutes({ lat:p[0], lng:p[1] }, R.to))[0]); } catch(e){ $('dSaid').textContent='Still finding a new way.'; } }
@@ -1139,6 +1179,7 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
       <div class="hint" style="margin-top:4px">Stays on this device. Free at <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>.</div></div>
     <div class="field"><label for="sPri">What matters most in a route</label><select id="sPri">${opt('pleasant',S.priority,'A pleasant drive: parks, water, trees, no highways')}${opt('calm',S.priority,'Fewest turns and tricky spots')}${opt('quick',S.priority,'Getting there fastest')}</select></div>
     <div class="field"><label for="sNight">After dark</label><select id="sNight">${opt(1,S.nightLit?1:0,'Prefer lit roads through towns')}${opt(0,S.nightLit?1:0,'Same as daytime')}</select></div>
+    <div class="field"><label for="sTips">Driving tips with directions</label><select id="sTips">${opt(1,S.tips?1:0,'On: an occasional tip, at most every 6 minutes')}${opt(0,S.tips?1:0,'Off: directions only')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
     <div class="field"><label for="sRate">Voice speed</label><select id="sRate">${opt(0.8,S.rate,'Slower')}${opt(0.9,S.rate,'Relaxed')}${opt(1,S.rate,'Normal')}</select></div>
@@ -1159,7 +1200,7 @@ document.addEventListener('click', e=>{
   else if(a==='open-theme') openThemeModal();
   else if(a==='set-theme'){ S.theme=b.dataset.id; save(); applyTheme(); openThemeModal(); }
   else if(a==='open-settings') openSettings();
-  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
+  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.ready=Math.max(0,+$('sReady').value||0); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else show(tripPanel); }
@@ -1183,6 +1224,7 @@ document.addEventListener('click', e=>{
   else if(a==='speed'&&G){ G.simSpeed=G.simSpeed===1?3:G.simSpeed===3?8:1; b.textContent='speed '+G.simSpeed+'x'; }
   else if(a==='recenter'){ follow=true; $('recenter').classList.remove('on'); }
   else if(a==='end') endGuide();
+  else if(a==='tips'){ S.tips=!S.tips; save(); setTipBtn(); toast(S.tips?'Driving tips on':'Driving tips off. Directions stay the same.'); }
   else if(a==='break') openCalm();
   else if(a==='calm-close') closeCalm();
   else if(a==='find-stops') findStops();
