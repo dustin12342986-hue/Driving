@@ -1,0 +1,8 @@
+name = "arriving-reports"
+main = "reports-worker.js"
+compatibility_date = "2026-11-01"
+
+# Run `npx wrangler kv namespace create REPORTS` once, then paste the id it prints here.
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "PASTE_THE_ID_HERE"

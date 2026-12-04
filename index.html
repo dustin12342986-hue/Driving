@@ -367,6 +367,8 @@
   .dbtns .brk { background: var(--green-soft); color: var(--green); border-color: transparent; }
   .recenter { position: fixed; z-index: 5; right: 14px; display: none; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 10px 16px; font: inherit; font-weight: 700; box-shadow: var(--float); min-height: 46px; cursor: pointer; }
   .recenter.on { display: block; }
+  .reportbtn { position: fixed; z-index: 5; left: 14px; bottom: calc(var(--botH, 220px) + env(safe-area-inset-bottom)); border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 10px 16px; font: inherit; font-weight: 700; box-shadow: var(--float); min-height: 48px; cursor: pointer; }
+  .reportbtn.off { display: none; }
   .arrive-card { margin-top: 10px; }
   body.driving .maplibregl-ctrl-bottom-right, body.driving .maplibregl-ctrl-bottom-left { bottom: var(--botH, 220px); }
   body.driving .maplibregl-ctrl-top-right { display: none; }
@@ -389,9 +391,10 @@
     <div class="thenchip" id="dThen"></div>
   </div>
   <button class="recenter" id="recenter" data-action="recenter">Re-center</button>
+  <button class="reportbtn" id="reportBtn" data-action="report-police" aria-label="Report police here">👮 Report</button>
   <div class="d-bot" id="dBot">
     <div class="eta"><span class="t" id="dEta"></span><span class="o" id="dLeft"></span><span class="o" id="dMiles"></span>
-      <button class="tipbtn" data-action="tips" id="tipBtn">Tips on</button><button class="tipbtn" style="margin-left:6px" data-action="tour-toggle" id="tourBtn">Tour off</button></div>
+      <button class="tipbtn" data-action="tips" id="tipBtn">Tips on</button><button class="tipbtn" style="margin-left:6px" data-action="tour-toggle" id="tourBtn">Tour off</button><button class="tipbtn" style="margin-left:6px" data-action="police-toggle" id="policeBtn">Police on</button></div>
     <div class="strip" id="dStrip"></div>
     <div class="said" id="dSaid"></div>
     <div class="dbtns">
@@ -415,7 +418,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', glam:1, glamRange:[[15,15],[75,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', police:true, reportUrl:'', reports:[], glam:1, glamRange:[[15,15],[75,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -1212,8 +1215,8 @@ const REASSURE={ quiet:0, normal:6*60000, extra:3*60000 };
 async function startGuide(sim){
   unlockAudio();
   const r=R.routes[R.sel];
-  G={ start:Date.now(), lastTip:0, toldTour:{}, townAt:{}, tourStops:null, tipsUsed:{}, r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
-  follow=true; $('recenter').classList.remove('on'); setTipBtn(); setTourBtn();
+  G={ policeTold:{}, start:Date.now(), lastTip:0, toldTour:{}, townAt:{}, tourStops:null, tipsUsed:{}, r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
+  follow=true; $('recenter').classList.remove('on'); setTipBtn(); setTourBtn(); setPoliceBtn();
   if(S.tour) loadTour(r).then(st=>{ if(G&&G.r===r) G.tourStops=st; }).catch(()=>{}); $('arriveBox').innerHTML=''; $('muteBtn').textContent=S.voice?'Voice on':'Voice off';
   $('dMode').innerHTML = sim ? `<span class="modechip">Practice drive · <button data-action="speed" id="speedBtn" style="all:unset;cursor:pointer;text-decoration:underline">speed 3x</button></span>` : '';
   document.body.classList.add('driving'); $('drive').appendChild($('mapcard')); startHeaderAnim();
@@ -1257,7 +1260,7 @@ function update(p,simulated){ if(!G||G.arrived) return;
   $('dEta').textContent=clock(eta); $('dLeft').textContent=mins(secs); $('dMiles').textContent=miles(left);
   $('sFill').style.width=(loc.along/total*100)+'%'; $('sMe').style.left=(loc.along/total*100)+'%';
   document.querySelectorAll('#dStrip .tp[data-at]').forEach(d=>d.classList.toggle('past',+d.dataset.at<loc.along));
-  if (!G.paused) { announce(n,s,to); tourTick(loc,to,s); } }
+  if (!G.paused) { announce(n,s,to); policeTick(loc); tourTick(loc,to,s); } }
 /* Driving tips for ADHD / neurodivergent drivers. Based on what research
    finds hardest: attention drifting on long, dull stretches (highways most of
    all), speed creeping up, glancing at the phone, missing oncoming cars on left
@@ -1412,6 +1415,41 @@ function tourTick(loc,to,s){
   G.toldTour[f.id]=(G.toldTour[f.id]||0)+1; G.lastTour=now; if(f.town) G.townAt[f.id]=now;
   heard[f.id]=n(f)+1; const ks=Object.keys(heard); if(ks.length>600) delete heard[ks[0]]; S.heard=heard; save();
 }
+/* ===== Police reports =====
+   No public live police feed exists (Waze shares its reports only with city
+   partners). Arriving works like early Waze: anyone using your copy taps
+   "Report" when they see police; reports last one hour. With a shared reports
+   server (a small Cloudflare Worker) everyone who uses your Arriving sees them;
+   without one, reports stay on this phone. */
+const POLICE_TTL=60*60000;
+function liveReports(){ const now=Date.now(); S.reports=(S.reports||[]).filter(r=>now-r.t<POLICE_TTL); return S.reports.concat(sharedReports.filter(r=>now-r.t<POLICE_TTL&&!S.reports.some(x=>hav([x.lat,x.lng],[r.lat,r.lng])<100))); }
+let sharedReports=[], sharedAt=0;
+async function pullReports(p){ if(!S.reportUrl||Date.now()-sharedAt<90000) return; sharedAt=Date.now();
+  const j=await fetchJSON(S.reportUrl.replace(/\/$/,'')+`/reports?lat=${p[0].toFixed(4)}&lng=${p[1].toFixed(4)}&r=40000`,8000);
+  if(j&&Array.isArray(j.reports)) sharedReports=j.reports.filter(r=>typeof r.lat==='number'&&typeof r.lng==='number'); }
+async function reportPolice(){
+  const p = G ? pointAt(G.along) : here; if(!p){ toast('Waiting for your location'); return; }
+  const r={ lat:+p[0].toFixed(5), lng:+p[1].toFixed(5), t:Date.now(), type:'police', mine:true };
+  S.reports=(S.reports||[]).filter(x=>Date.now()-x.t<POLICE_TTL); S.reports.push(r); save();
+  if(G) G.policeTold[r.lat+','+r.lng]=1;
+  let shared=false;
+  if(S.reportUrl){ try { const res=await fetch(S.reportUrl.replace(/\/$/,'')+'/report',{ method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ lat:r.lat, lng:r.lng, type:'police' }) }); shared=res.ok; } catch(e){} }
+  toast(shared?'Police reported for the next hour. Thanks.':'Police noted on this phone for the next hour.'); }
+function policeTick(loc){
+  if(!S.police||!G||G.paused) return; const now=Date.now();
+  if(now-(G.policeCheck||0)<(G.sim?2000:8000)) return; G.policeCheck=now;
+  const p=pointAt(loc.along); if(!G.sim) pullReports(p);
+  for(const r of liveReports()){
+    const key=r.lat+','+r.lng; if(G.policeTold[key]) continue;
+    if(hav(p,[r.lat,r.lng])>2500) continue;
+    const ra=routeAlong(G.r,G.cum,r.lat,r.lng); if(ra.d>150) continue;
+    const ahead=ra.along-loc.along; if(ahead<100||ahead>1800) continue;
+    G.policeTold[key]=1;
+    const mins=Math.max(1,Math.round((now-r.t)/60000));
+    say('Heads up. Police reported ahead, '+distWords(ahead).replace(/^In /,'').toLowerCase()+' on this road, '+(mins<=2?'just now':mins+' minutes ago')+'.','heads');
+    break; } }
+function setPoliceBtn(){ const b=$('policeBtn'); if(b){ b.textContent=S.police?'Police on':'Police off'; b.classList.toggle('off',!S.police); }
+  const rb=$('reportBtn'); if(rb) rb.classList.toggle('off',!S.police); }
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
@@ -1569,6 +1607,9 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
       <div class="hint" style="margin-top:4px">Stays on this device. Free at <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>.</div></div>
     <div class="field"><label for="sPri">What matters most in a route</label><select id="sPri">${opt('pleasant',S.priority,'A pleasant drive: parks, water, trees, no highways')}${opt('calm',S.priority,'Fewest turns and tricky spots')}${opt('quick',S.priority,'Getting there fastest')}</select></div>
     <div class="field"><label for="sNight">After dark</label><select id="sNight">${opt(1,S.nightLit?1:0,'Prefer lit roads through towns')}${opt(0,S.nightLit?1:0,'Same as daytime')}</select></div>
+    <div class="field"><label for="sPolice">Police alerts</label><select id="sPolice">${opt(1,S.police?1:0,'On: warn me about police reported ahead')}${opt(0,S.police?1:0,'Off')}</select></div>
+    <div class="field"><label for="sReportUrl">Shared reports server (optional)</label><input type="url" id="sReportUrl" placeholder="https://your-worker.workers.dev" value="${esc(S.reportUrl||'')}">
+      <div class="hint" style="margin-top:4px">Lets everyone who uses your Arriving see each other's police reports. Without it, reports stay on this phone.</div></div>
     <div class="field"><label for="sTips">Driving tips with directions</label><select id="sTips">${opt(1,S.tips?1:0,'On: an occasional tip, at most every 6 minutes')}${opt(0,S.tips?1:0,'Off: directions only')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
@@ -1628,7 +1669,7 @@ document.addEventListener('click', e=>{
       sel.innerHTML=(en.length?`<optgroup label="English">${en.map(o).join('')}</optgroup>`:'')+(other.length?`<optgroup label="Other languages">${other.map(o).join('')}</optgroup>`:'')||'<option value="">No voices found</option>';
       n.textContent=en.length+' English voices'+(other.length?' and '+other.length+' others':'')+'. Pick one and tap Hear it.'; }).catch(e=>{ n.textContent=e.message; }); }
   else if(a==='hear-voice') sampleVoice();
-  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
+  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.police=$('sPolice').value==='1'; S.reportUrl=$('sReportUrl').value.trim(); S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.glamRange=[1,2,3].map(i=>{ const lo=Math.max(0,+$('sGlamLo'+i).value||0), hi=Math.max(lo,+$('sGlamHi'+i).value||lo); return [lo,hi]; }); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
@@ -1661,6 +1702,8 @@ document.addEventListener('click', e=>{
   else if(a==='tour-toggle'){ S.tour=!S.tour; save(); setTourBtn(); const tg=$('tourTog'); if(tg) tg.classList.toggle('on',S.tour);
     if(G&&S.tour&&!G.tourStops){ const r=G.r; loadTour(r).then(st=>{ if(G&&G.r===r) G.tourStops=st; }); }
     toast(S.tour?'Tour guide on':'Tour guide off'); if($('p-tour').classList.contains('on')) renderTour(); }
+  else if(a==='police-toggle'){ S.police=!S.police; save(); setPoliceBtn(); toast(S.police?'Police alerts on':'Police alerts off'); }
+  else if(a==='report-police') reportPolice();
   else if(a==='tips'){ S.tips=!S.tips; save(); setTipBtn(); toast(S.tips?'Driving tips on':'Driving tips off. Directions stay the same.'); }
   else if(a==='break') openCalm();
   else if(a==='calm-close') closeCalm();
