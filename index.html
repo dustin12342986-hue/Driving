@@ -233,6 +233,7 @@
     .bar { height: 8px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
     .bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
     .bar i.g { background: var(--green); } .bar i.m { background: var(--faint); }
+    .rbnote { background: var(--attention-soft); color: var(--attention); border-radius: 10px; padding: 7px 12px; font-size: 14.5px; font-weight: 600; margin: -2px 0 12px; }
     .notes-box { white-space: pre-wrap; background: var(--accent-soft); border-radius: 12px; padding: 11px 13px; font-size: 15.5px; }
     .timeline { display: grid; grid-template-columns: 1fr 1fr 1fr; position: relative; margin: 8px 0 2px; }
     .timeline::before { content: ""; position: absolute; left: 16.6%; right: 16.6%; top: 9px; height: 2px; background: var(--border); }
@@ -251,6 +252,8 @@
       <button class="btn-sm" data-action="back-go">Change trip</button>
     </div>
     <div class="map-slot"></div>
+    <div class="hint" id="nightNote" style="margin:-4px 2px 10px"></div>
+    <div class="hint" id="sceneryNote" style="margin:-4px 2px 10px;color:var(--green)"></div>
     <div id="routeCards"></div>
     <div id="leavePlan"></div>
     <div id="bringBox"></div>
@@ -377,7 +380,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -511,6 +514,8 @@ function distWords(m){
   if(m>=MI*1.25) return 'In about '+(Math.round(m/MI*2)/2)+' miles';
   if(m>=MI*0.8) return 'In about a mile'; if(m>=MI*0.4) return 'In half a mile'; if(m>=MI*0.18) return 'In a quarter mile';
   return 'In '+Math.max(100,Math.round(m*3.281/100)*100)+' feet'; }
+function ord(n){ return ['','first','second','third','fourth','fifth','sixth'][n]||(n+'th'); }
+function rbHint(s){ return s.type===7 ? ' It\'s a traffic circle. Yield, go right around it'+(s.exit?', and take the '+ord(s.exit)+' exit':'')+'.' : ''; }
 function sideHint(t){ if(t===12) return ' Stay toward the left lanes.'; if(t===13) return ' Stay toward the right lanes.';
   if(LEFT.includes(t)) return ' The turn is on your left.'; if(RIGHT.includes(t)) return ' The turn is on your right.'; return ''; }
 const lc = s => s ? s[0].toLowerCase()+s.slice(1) : s;
@@ -543,7 +548,7 @@ function addLayers(){
   L({ id:'alts', type:'line', source:'alts', layout:{ 'line-cap':'round','line-join':'round' }, paint:{ 'line-color':'#9fb0b8', 'line-width':['interpolate',['linear'],['zoom'],10,4,16,9], 'line-opacity':0.9 } });
   L({ id:'sel-casing', type:'line', source:'sel', layout:{ 'line-cap':'round','line-join':'round' }, paint:{ 'line-color':'#ffffff', 'line-width':['interpolate',['linear'],['zoom'],10,8,16,18] } });
   L({ id:'sel', type:'line', source:'sel', layout:{ 'line-cap':'round','line-join':'round' }, paint:{ 'line-color':'#2a8c84', 'line-width':['interpolate',['linear'],['zoom'],10,5,16,12] } });
-  L({ id:'turns', type:'circle', source:'turns', paint:{ 'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,7], 'circle-color':'#ffffff', 'circle-stroke-color':'#2a8c84', 'circle-stroke-width':3 } });
+  L({ id:'turns', type:'circle', source:'turns', paint:{ 'circle-radius':['interpolate',['linear'],['zoom'],10,3,16,7], 'circle-color':'#ffffff', 'circle-stroke-color':['case',['==',['get','rb'],1],'#b8863b','#2a8c84'], 'circle-stroke-width':3 } });
   map.on('click','alts', e => { const f=e.features&&e.features[0]; if (f && !G) { R.sel=+f.properties.i; showRoutes(false); } });
   map.on('mouseenter','alts', () => map.getCanvas().style.cursor='pointer'); map.on('mouseleave','alts', () => map.getCanvas().style.cursor='');
 }
@@ -572,7 +577,7 @@ function styleMap(){
   });
   const acc=cssColor('--accent'), surf=cssColor('--surface');
   set('alts','line-color',cssColor('--route-alt')); set('sel','line-color',acc); set('sel-casing','line-color',surf);
-  set('turns','circle-color',surf); set('turns','circle-stroke-color',acc);
+  set('turns','circle-color',surf); set('turns','circle-stroke-color',['case',['==',['get','rb'],1],cssColor('--attention'),acc]);
 }
 function lineFeature(coords, props){ return { type:'Feature', properties:props||{}, geometry:{ type:'LineString', coordinates:coords.map(ll) } }; }
 function src(id, data){ if (mapReady && map.getSource(id)) map.getSource(id).setData(data); }
@@ -581,7 +586,7 @@ function drawRoutes(fit){
   const r=R.routes[R.sel];
   src('alts', { type:'FeatureCollection', features:R.routes.map((x,i)=>i===R.sel?null:lineFeature(x.coords,{i})).filter(Boolean) });
   src('sel', r ? lineFeature(r.coords) : EMPTY);
-  src('turns', { type:'FeatureCollection', features:r ? r.steps.filter(s=>TURNS.includes(s.type)).map(s=>({ type:'Feature', properties:{}, geometry:{ type:'Point', coordinates:ll(r.coords[s.wp[0]]) } })) : [] });
+  src('turns', { type:'FeatureCollection', features:r ? r.steps.filter(s=>TURNS.includes(s.type)).map(s=>({ type:'Feature', properties:{ rb:s.type===7?1:0 }, geometry:{ type:'Point', coordinates:ll(r.coords[s.wp[0]]) } })) : [] });
   if (r) { setEnd(r.coords[r.coords.length-1]);
     if (fit) { const b=new maplibregl.LngLatBounds(); R.routes.forEach(x=>x.coords.forEach(c=>b.extend(ll(c)))); map.fitBounds(b, { padding:40, pitch:0, bearing:0, duration:700 }); } } }
 function puckEl(nav){ const d=document.createElement('div'); d.className='puck'+(nav?' nav':'');
@@ -631,13 +636,15 @@ function keyError(status){ return status===401||status===403 ? 'The routing key 
 async function orsRoute(body){ const r=await fetch(`${ORS_ROUTE}/v2/directions/driving-car/geojson`, { method:'POST',
   headers:{ 'Authorization':S.key, 'Content-Type':'application/json', 'Accept':'application/geo+json, application/json' }, body:JSON.stringify(body) });
   const j=await r.json().catch(()=>({})); if(!r.ok){ const m=j.error&&(j.error.message||j.error); throw new Error(r.status===401||r.status===403||r.status===429 ? keyError(r.status) : (typeof m==='string'&&m ? 'Routing did not work: '+m : keyError(r.status))); } return j.features||[]; }
-function toRoute(f){ const coords=f.geometry.coordinates.map(c=>[c[1],c[0]]), steps=[];
-  (f.properties.segments||[]).forEach(s=>(s.steps||[]).forEach(st=>steps.push({ type:st.type, text:st.instruction, name:st.name, dist:st.distance, dur:st.duration, wp:st.way_points })));
+function toRoute(f){ const coords=f.geometry.coordinates.map(c=>[c[1],c[0]]); let steps=[];
+  (f.properties.segments||[]).forEach(s=>(s.steps||[]).forEach(st=>steps.push({ type:st.type, text:st.instruction, name:st.name, dist:st.distance, dur:st.duration, wp:st.way_points, exit:st.exit_number||null })));
+  /* a route through a scenic waypoint has an extra arrive/depart pair in the middle: drop those */
+  steps=steps.filter((st,i)=>!((st.type===10&&i<steps.length-1)||(st.type===11&&i>0)));
   /* waycategory bit 1 = highway (motorway or motorway link) */
   const wc=f.properties.extras&&f.properties.extras.waycategory;
   const hwy=wc&&wc.summary ? wc.summary.filter(s=>s.value&1).reduce((t,s)=>t+(s.amount||0),0)/100 : 0;
   return { coords, steps, distance:f.properties.summary.distance||0, duration:f.properties.summary.duration||0,
-    turns:steps.filter(s=>TURNS.includes(s.type)).length, tricky:steps.filter(s=>TRICKY.includes(s.type)).length, hwy, green:null, tags:[] }; }
+    turns:steps.filter(s=>TURNS.includes(s.type)).length, tricky:steps.filter(s=>TRICKY.includes(s.type)).length, rb:steps.filter(s=>s.type===7).length, hwy, green:null, lit:null, tags:[] }; }
 /* Scenery: openrouteservice only scores green space for walking, so this asks
    OpenStreetMap (Overpass) for parks, lakes, woods and nature areas around the
    routes and measures how much of each route runs beside them. Rough; skipped
@@ -663,9 +670,25 @@ async function addScenery(list){
     rt.green = tot ? hit/tot : 0; });
   return true; }
 const PRIORITY = {
-  pleasant:{ label:'Most pleasant', score:(r,q)=>r.turns*0.6+r.tricky*2+r.hwy*25-(r.green||0)*40+Math.max(0,(r.duration-q)/60-20)*1.5 },
+  /* Beauty first: 10% more scenery is worth about 7 points, and extra time
+     only starts to count after 25 minutes. At night scenery is switched off
+     (you can't see it) and lit roads through towns count instead. */
+  pleasant:{ label:'Most pleasant', score:(r,q)=> night
+      ? r.turns*0.5+r.tricky*2+(1-(r.lit??0.5))*45+Math.max(0,(r.duration-q)/60-15)*2
+      : r.turns*0.4+r.tricky*1.5+(r.rb||0)*0.5+r.hwy*25-(r.green||0)*70+Math.max(0,(r.duration-q)/60-25)*2 },
   calm:    { label:'Calmest',       score:(r,q)=>r.turns+r.tricky*2.5+r.hwy*6+(r.duration-q)/600 },
   quick:   { label:'Quickest',      score:(r,q)=>r.duration } };
+/* Night: is the sun down at the start of the trip (or at arrival)? */
+let night=false;
+function sunAlt(date,lat,lng){ const rad=Math.PI/180, d=(date-Date.UTC(2000,0,1,12))/864e5;
+  const g=(357.529+0.98560028*d)*rad, q=280.459+0.98564736*d, L=(q+1.915*Math.sin(g)+0.020*Math.sin(2*g))*rad, e=(23.439-0.00000036*d)*rad;
+  const dec=Math.asin(Math.sin(e)*Math.sin(L)), ra=Math.atan2(Math.cos(e)*Math.sin(L),Math.cos(L));
+  const gmst=((18.697374558+24.06570982441908*d)%24+24)%24, H=(gmst*15+lng)*rad-ra;
+  return Math.asin(Math.sin(lat*rad)*Math.sin(dec)+Math.cos(lat*rad)*Math.cos(dec)*Math.cos(H))/rad; }
+function isNight(a,b,secs){ if(!S.nightLit) return false; const v=$('arriveBy').value; let start=new Date();
+  if(v){ const [h,m]=v.split(':').map(Number), arr=new Date(); arr.setHours(h,m,0,0); if(arr<new Date()) arr.setDate(arr.getDate()+1); start=new Date(arr-(secs||0)*1000); }
+  const end=new Date(+start+(secs||0)*1000);
+  return sunAlt(start,a.lat,a.lng)<-4 || sunAlt(end,b.lat,b.lng)<-4; }
 async function findRoutes(a,b){
   const base={ coordinates:[[a.lng,a.lat],[b.lng,b.lat]], instructions:true, units:'m', language:'en', extra_info:['waycategory'] };
   const [main,noHwy]=await Promise.all([
@@ -674,6 +697,7 @@ async function findRoutes(a,b){
   const list=main.map(toRoute);
   noHwy.map(toRoute).forEach(r=>{ if(!list.some(x=>Math.abs(x.distance-r.distance)<150&&Math.abs(x.duration-r.duration)<60)) list.push(r); });
   if (!list.length) throw new Error('No route found between those two places.');
+  night=isNight(a,b,list[0].duration);
   return rankRoutes(list); }
 /* Tags and order. Runs again once scenery is measured. A saved usual route stays first. */
 function rankRoutes(list){
@@ -683,7 +707,9 @@ function rankRoutes(list){
   const q=Math.min(...rest.map(r=>r.duration)), key=S.priority in PRIORITY ? S.priority : 'pleasant', pr=PRIORITY[key];
   const pick=k=>rest.reduce((m,r)=>PRIORITY[k].score(r,q)<PRIORITY[k].score(m,q)?r:m);
   pick(key).tags.push(pr.label);
-  if (rest.some(r=>r.green!=null)) { const g=rest.reduce((m,r)=>(r.green||0)>(m.green||0)?r:m); if (g.green>0.05&&!g.tags.length) g.tags.push('Most green'); }
+  if (!night&&rest.some(r=>r.green!=null)) { const g=rest.reduce((m,r)=>(r.green||0)>(m.green||0)?r:m); if (g.green>0.05&&!g.tags.length) g.tags.push('Most green'); }
+  if (night&&rest.some(r=>r.lit!=null)) { const g=rest.reduce((m,r)=>(r.lit||0)>(m.lit||0)?r:m); if (!g.tags.length) g.tags.push('Best lit'); }
+  rest.forEach(r=>{ if(r.via&&!r.tags.length) r.tags.push('Scenic detour'); });
   const fast=pick('quick'); if (!fast.tags.includes('Quickest')) fast.tags.push('Quickest');
   rest.forEach(r=>{ if(r.hwy<0.01&&!r.tags.length) r.tags.push('No highways'); });
   rest.sort((x,y)=>pr.score(x,q)-pr.score(y,q)); return usual.concat(rest); }
@@ -694,28 +720,73 @@ function inRing(ring,x,y){ let c=false; for(let i=0,j=ring.length-1;i<ring.lengt
   if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/((yj-yi)||1e-12)+xi)) c=!c; } return c; }
 function inPoly(poly,x,y){ if(!inRing(poly[0],x,y)) return false; for(let k=1;k<poly.length;k++) if(inRing(poly[k],x,y)) return false; return true; }
 let sceneryBusy=false;
+/* Read shapes from the loaded map tiles: green = parks, woods, water;
+   built = neighborhoods, shops, schools (roads there are usually lit). */
+function mapShapes(){
+  const st=map.getStyle(), srcId=Object.keys(st.sources).find(k=>st.sources[k].type==='vector'); if(!srcId) return null;
+  const green=[], built=[];
+  const add=(arr,layer,ok,pad)=>{ let fs=[]; try { fs=map.querySourceFeatures(srcId,{ sourceLayer:layer }); } catch(e){}
+    fs.forEach(f=>{ if(ok&&!ok(f.properties||{})) return; const g=f.geometry; const list=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];
+      list.forEach(poly=>{ const bb=[180,90,-180,-90]; poly[0].forEach(([x,y])=>{ if(x<bb[0])bb[0]=x; if(y<bb[1])bb[1]=y; if(x>bb[2])bb[2]=x; if(y>bb[3])bb[3]=y; });
+        arr.push({ poly, bb, pad, area:(bb[2]-bb[0])*(bb[3]-bb[1]) }); }); }); };
+  add(green,'park',null,0.0007);
+  add(green,'landcover',p=>/wood|forest|grass|wetland|scrub/.test(String(p.class||'')+String(p.subclass||'')),0.0006);
+  add(green,'water',null,0.0013);
+  add(built,'landuse',p=>/residential|commercial|industrial|retail|school|hospital|university|college|neighbourhood|suburb|quarter|stadium|garages/.test(String(p.class||'')),0.0005);
+  return { green, built }; }
+const nearShape=(P,x,y)=>{ if(x<P.bb[0]-P.pad||x>P.bb[2]+P.pad||y<P.bb[1]-P.pad||y>P.bb[3]+P.pad) return false;
+  return [[0,0],[P.pad,0],[-P.pad,0],[0,P.pad],[0,-P.pad]].some(([dx,dy])=>inPoly(P.poly,x+dx,y+dy)); };
+function measure(rt,sh){ let g=0,l=0,tot=0,acc=0;
+  for(let i=1;i<rt.coords.length;i++){ acc+=hav(rt.coords[i-1],rt.coords[i]); if(acc<150) continue; acc=0; tot++;
+    const [la,lo]=rt.coords[i]; if(sh.green.some(P=>nearShape(P,lo,la))) g++; if(sh.built.some(P=>nearShape(P,lo,la))) l++; }
+  rt.green=tot?g/tot:0;
+  /* highways in the metro are usually lit too */
+  rt.lit=tot?Math.min(1,l/tot+(rt.hwy||0)*0.5):0; }
+/* Scenic detours: find the biggest parks and lakes near the straight line
+   between start and end, and ask for a route that passes beside each one. */
+function detourPoints(sh){
+  if(!R.from||!R.to) return [];
+  const A=[R.from.lat,R.from.lng], B=[R.to.lat,R.to.lng], kx=Math.cos(A[0]*Math.PI/180)*111320, ky=110540;
+  const bx=(B[1]-A[1])*kx, by=(B[0]-A[0])*ky, L2=bx*bx+by*by, L=Math.sqrt(L2); if(L<2500) return [];
+  const cands=[];
+  sh.green.forEach(P=>{ const m2=P.area*kx*ky; if(m2<250000) return;
+    let best=null;
+    P.poly[0].forEach(([x,y],i)=>{ if(i%3) return; const px=(x-A[1])*kx, py=(y-A[0])*ky, t=(px*bx+py*by)/L2; if(t<0.12||t>0.88) return;
+      const d=Math.abs(px*by-py*bx)/L; if(!best||d<best.d) best={ d, t, lat:y, lng:x }; });
+    if(best&&best.d<Math.max(1500,0.3*L)) cands.push({ ...best, m2 }); });
+  cands.sort((a,b)=>b.m2-a.m2);
+  const out=[]; for(const c of cands){ if(out.every(o=>hav([o.lat,o.lng],[c.lat,c.lng])>2500)) out.push(c); if(out.length===2) break; }
+  return out; }
 async function sceneryFromMap(){
-  if(!mapReady||sceneryBusy||!R.routes.some(r=>r.green==null)) return; sceneryBusy=true;
+  if(!mapReady||sceneryBusy||!R.routes.length) return; sceneryBusy=true;
+  const token=R.routes;
   try {
     await new Promise(r=>{ let done=false; const f=()=>{ if(!done){ done=true; r(); } }; if(map.loaded()&&map.areTilesLoaded()) f(); else map.once('idle',f); setTimeout(f,7000); });
-    const st=map.getStyle(), srcId=Object.keys(st.sources).find(k=>st.sources[k].type==='vector'); if(!srcId) return;
-    const polys=[];
-    const add=(layer,ok,pad)=>{ let fs=[]; try { fs=map.querySourceFeatures(srcId,{ sourceLayer:layer }); } catch(e){}
-      fs.forEach(f=>{ if(ok&&!ok(f.properties||{})) return; const g=f.geometry; const list=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];
-        list.forEach(poly=>{ const bb=[180,90,-180,-90]; poly[0].forEach(([x,y])=>{ if(x<bb[0])bb[0]=x; if(y<bb[1])bb[1]=y; if(x>bb[2])bb[2]=x; if(y>bb[3])bb[3]=y; }); polys.push({ poly, bb, pad }); }); }); };
-    add('park',null,0.0007);
-    add('landcover',p=>/wood|forest|grass|wetland|scrub/.test(String(p.class||'')+String(p.subclass||'')),0.0006);
-    add('water',null,0.0013);
-    if(!polys.length) return;
-    const near=(P,x,y)=>{ if(x<P.bb[0]-P.pad||x>P.bb[2]+P.pad||y<P.bb[1]-P.pad||y>P.bb[3]+P.pad) return false;
-      return [[0,0],[P.pad,0],[-P.pad,0],[0,P.pad],[0,-P.pad]].some(([dx,dy])=>inPoly(P.poly,x+dx,y+dy)); };
-    R.routes.forEach(rt=>{ if(rt.green!=null) return; let hit=0,tot=0,acc=0;
-      for(let i=1;i<rt.coords.length;i++){ acc+=hav(rt.coords[i-1],rt.coords[i]); if(acc<150) continue; acc=0; tot++;
-        const [la,lo]=rt.coords[i]; if(polys.some(P=>near(P,lo,la))) hit++; }
-      rt.green=tot?hit/tot:0; });
-    const cur=R.routes[R.sel]; R.routes=rankRoutes(R.routes); R.sel=R.picked?Math.max(0,R.routes.indexOf(cur)):0;
-    if($('p-routes').classList.contains('on')&&!G) showRoutes(false);
-  } finally { sceneryBusy=false; } }
+    const sh=mapShapes(); R.measured=true;
+    if(!sh||(!sh.green.length&&!sh.built.length)){ if($('p-routes').classList.contains('on')&&!G) showRoutes(false); return; }
+    R.routes.forEach(rt=>{ if(rt.green==null||rt.lit==null) measure(rt,sh); });
+    const rerank=()=>{ const cur=R.routes[R.sel]; R.routes=rankRoutes(R.routes); R.sel=R.picked?Math.max(0,R.routes.indexOf(cur)):0;
+      if($('p-routes').classList.contains('on')&&!G) showRoutes(false); };
+    rerank();
+    /* go looking for prettier ways (daytime, pleasant priority, once per search) */
+    if(night||S.priority!=='pleasant'||R.detoured||!S.key) return; R.detoured=true;
+    const pts=detourPoints(sh); if(!pts.length) return;
+    $('sceneryNote').textContent='Looking for prettier ways...';
+    const quick=Math.min(...R.routes.map(r=>r.duration));
+    for(const v of pts){
+      try {
+        const f=await orsRoute({ coordinates:[[R.from.lng,R.from.lat],[v.lng,v.lat],[R.to.lng,R.to.lat]], instructions:true, units:'m', language:'en',
+          extra_info:['waycategory'], radiuses:[-1,800,-1], continue_straight:true });
+        if(R.routes!==token&&!R.routes.length) return;
+        const rt=f[0]&&toRoute(f[0]); if(!rt) continue;
+        if(rt.duration>quick*1.45&&rt.duration-quick>20*60) continue;
+        if(rt.steps.some(s=>s.type===9)) continue;
+        if(R.routes.some(x=>Math.abs(x.distance-rt.distance)<200&&Math.abs(x.duration-rt.duration)<60)) continue;
+        rt.via=true; measure(rt,sh); R.routes.push(rt);
+      } catch(e){}
+    }
+    rerank();
+  } finally { sceneryBusy=false; const n=$('sceneryNote'); if(n) n.textContent=''; } }
 
 /* ===========================================================================
    8. NAVIGATION BETWEEN SCREENS
@@ -825,7 +896,7 @@ async function find(){
   if(!T.to){ status('planStatus','Pick a destination from the list or your places.'); return; }
   status('planStatus','Looking at routes and scenery...');
   try { let from=T.from; if(!from){ const h=await locateOnce(); from={ lat:h[0], lng:h[1], name:'Current location' }; }
-    R.from=from; R.to=T.to; R.routes=await findRoutes(from,T.to); R.sel=0; R.picked=false; bringState={};
+    R.from=from; R.to=T.to; R.routes=await findRoutes(from,T.to); R.sel=0; R.picked=false; R.detoured=false; R.measured=false; bringState={};
     const pl=placeFor(T.to);
     if (pl&&pl.route&&hav([from.lat,from.lng],pl.route.coords[0])<1000) R.routes.unshift(Object.assign({},pl.route,{ tags:['Your usual route'] }));
     status('planStatus',''); show('p-routes'); showRoutes(true); }
@@ -845,21 +916,24 @@ function showRoutes(fit){
       <div>${pills}</div>
       <div class="rtop"><span class="big">${mins(r.duration)}</span><span class="sub">${miles(r.distance)}${extra>=60?` · ${mins(extra)} more than quickest`:''}</span></div>
       <div class="meters">
-        ${r.green!=null?meter('Scenery',Math.round(r.green*100)+'%',r.green*100,'g'):meter('Scenery','n/a',0,'m')}
+        ${night ? (r.lit!=null?meter('Lit roads',Math.round(r.lit*100)+'%',r.lit*100):meter('Lit roads',R.measured?'n/a':'...',0,'m'))
+               : (r.green!=null?meter('Scenery',Math.round(r.green*100)+'%',r.green*100,'g'):meter('Scenery',R.measured?'n/a':'...',0,'m'))}
         ${meter('Highway',r.hwy<0.01?'none':Math.round(r.hwy*100)+'%',r.hwy*100,'m')}
         ${meter('Turns',r.turns+(r.tricky?` · ${r.tricky} tricky`:''),r.turns/maxTurns*100)}
       </div>
+      ${r.rb?`<div class="rbnote">🔄 ${r.rb} traffic circle${r.rb===1?'':'s'} on this route${sel?'. You\'ll hear which exit to take, early.':''}</div>`:''}
       ${sel?`<div class="row"><button class="btn-sm" style="flex:1" data-action="rehearse">Rehearse</button><button class="btn-primary" style="flex:1.4" data-action="start">Start driving</button></div>
         <div class="row" style="margin-top:6px"><button class="btn-ghost" style="flex:1" data-action="plan-later">Plan for later</button>
         ${r.tags[0]!=='Your usual route'?`<button class="btn-ghost" style="flex:1" data-action="lock">Use every time</button>`:''}</div>`
       :`<button class="btn-sm" style="width:100%" data-action="sel-route" data-i="${i}">Choose this one</button>`}
     </div>`; }).join('');
+  $('nightNote').textContent = night ? '🌙 It will be dark for this drive, so lit roads count more than scenery. Lighting is estimated from towns and neighborhoods along the way.' : '';
   leavePlan(); renderBring(pl);
   $('placeBox').innerHTML = pl
     ? `<div class="section-title">About ${esc(pl.name)}</div><div class="card">${pl.notes?`<div class="notes-box">${esc(pl.notes)}</div>`:'<div class="empty">No notes yet. Parking, which door, how busy it gets.</div>'}
        <div class="row" style="margin-top:10px"><button class="btn-sm" data-action="edit-place" data-id="${esc(pl.id)}">Edit place</button></div></div>`
     : `<button class="btn-sm" style="width:100%;margin-top:4px" data-action="save-place">Save this place</button>`;
-  drawRoutes(fit); if(R.routes.some(r=>r.green==null)) setTimeout(sceneryFromMap, fit?900:50); }
+  drawRoutes(fit); if(R.routes.some(r=>r.green==null||r.lit==null)||!R.detoured) setTimeout(sceneryFromMap, fit?900:50); }
 function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel]; if(!v||!r){ $('leavePlan').innerHTML=''; return; }
   const [h,m]=v.split(':').map(Number), arrive=new Date(); arrive.setHours(h,m,0,0); if(arrive<new Date()) arrive.setDate(arrive.getDate()+1);
   const leave=new Date(arrive-(r.duration+S.buffer*60)*1000), ready=new Date(leave-S.ready*60000);
@@ -887,7 +961,7 @@ function goStep(i){ const r=R.routes[R.sel]; stepIdx=Math.max(0,Math.min(r.steps
   const k=s.wp[0], p=r.coords[k]; if (!p) return;
   const prev=r.coords[Math.max(0,k-3)], brg = k>0 ? bearing(prev,p) : bearing(p, r.coords[Math.min(r.coords.length-1,k+3)]);
   if (mapReady) { map.flyTo({ center:ll(p), zoom:17.2, pitch:58, bearing:brg, duration:1400, essential:true }); setMe(p, true, brg); }
-  say(s.text+(TURNS.includes(s.type)?'.'+sideHint(s.type):'.')); }
+  say(s.text+(TURNS.includes(s.type)?'.'+sideHint(s.type)+rbHint(s):'.')); }
 
 /* ===========================================================================
    12. DRIVE — live GPS or practice
@@ -946,14 +1020,14 @@ function update(p,simulated){ if(!G||G.arrived) return;
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
-    if(to>250&&s.type!==10){ say('Next: '+distWords(to).toLowerCase()+', '+lc(s.text)+'.'+sideHint(s.type)); marks().forEach(m=>{ if(m>=to*0.7) G.done[n][m]=1; }); return; } }
+    if(to>250&&s.type!==10){ say('Next: '+distWords(to).toLowerCase()+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)); marks().forEach(m=>{ if(m>=to*0.7) G.done[n][m]=1; }); return; } }
   const d=G.done[n]; let hit=null; for(const m of marks()) if(to<=m&&!d[m]) hit=m;
   if(hit===null){ const gap=REASSURE[S.reassure]||0;
     if(gap&&to>800&&Date.now()-G.lastSpoke>gap) say("You're on the right road. "+distWords(to)+', '+lc(s.text)+'.');
     return; }
   marks().forEach(m=>{ if(m>=hit) d[m]=1; });
   if(s.type===10){ if(hit<=MI/4) say('Your destination is coming up'+(hit===60?' now.':' soon.')); return; }
-  say(hit===60 ? 'Now, '+lc(s.text)+'.' : distWords(to)+', '+lc(s.text)+'.'+sideHint(s.type)); }
+  say(hit===60 ? 'Now, '+lc(s.text)+'.'+(s.type===7&&s.exit?' Take the '+ord(s.exit)+' exit.':'') : distWords(to)+', '+lc(s.text)+'.'+sideHint(s.type)+rbHint(s)); }
 function loadRoute(r){ Object.assign(G,{ r, cum:prep(r), idx:0, along:0, next:-1, done:{}, arrived:false }); R.routes=[r]; R.sel=0; drawRoutes(false); buildStrip(); }
 async function reroute(p){ G.lastReroute=Date.now(); G.off=0; say('Taking a new way. Nothing to fix. Keep going the way you are going.');
   try { loadRoute((await findRoutes({ lat:p[0], lng:p[1] }, R.to))[0]); } catch(e){ $('dSaid').textContent='Still finding a new way.'; } }
@@ -1064,6 +1138,7 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sKey">openrouteservice key</label><input type="password" id="sKey" autocomplete="off" placeholder="Paste your key" value="${esc(S.key)}">
       <div class="hint" style="margin-top:4px">Stays on this device. Free at <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>.</div></div>
     <div class="field"><label for="sPri">What matters most in a route</label><select id="sPri">${opt('pleasant',S.priority,'A pleasant drive: parks, water, trees, no highways')}${opt('calm',S.priority,'Fewest turns and tricky spots')}${opt('quick',S.priority,'Getting there fastest')}</select></div>
+    <div class="field"><label for="sNight">After dark</label><select id="sNight">${opt(1,S.nightLit?1:0,'Prefer lit roads through towns')}${opt(0,S.nightLit?1:0,'Same as daytime')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
     <div class="field"><label for="sRate">Voice speed</label><select id="sRate">${opt(0.8,S.rate,'Slower')}${opt(0.9,S.rate,'Relaxed')}${opt(1,S.rate,'Normal')}</select></div>
@@ -1084,7 +1159,7 @@ document.addEventListener('click', e=>{
   else if(a==='open-theme') openThemeModal();
   else if(a==='set-theme'){ S.theme=b.dataset.id; save(); applyTheme(); openThemeModal(); }
   else if(a==='open-settings') openSettings();
-  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
+  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.ready=Math.max(0,+$('sReady').value||0); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else show(tripPanel); }
@@ -1119,7 +1194,7 @@ document.addEventListener('click', e=>{
       else G.watch=navigator.geolocation.watchPosition(q=>update([q.coords.latitude,q.coords.longitude],false),()=>{},{ enableHighAccuracy:true, maximumAge:1000 });
       say('Okay. Continuing to '+(d.name||'your destination')+'.'); }).catch(err=>toast(err.message)); } }
   else if(a==='lock'){ const pl=ensurePlace(), r=R.routes[R.sel];
-    pl.route={ coords:r.coords, steps:r.steps, distance:r.distance, duration:r.duration, turns:r.turns, tricky:r.tricky, hwy:r.hwy||0, green:r.green??null, tags:[] };
+    pl.route={ coords:r.coords, steps:r.steps, distance:r.distance, duration:r.duration, turns:r.turns, tricky:r.tricky, rb:r.rb||0, hwy:r.hwy||0, green:r.green??null, lit:r.lit??null, tags:[] };
     save(); r.tags=['Your usual route']; showRoutes(false); renderGo(); toast('This is now your usual route to '+pl.name); }
   else if(a==='save-place') openPlace({ name:R.to.name, notes:'', bring:'' });
   else if(a==='edit-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) openPlace(p); }
