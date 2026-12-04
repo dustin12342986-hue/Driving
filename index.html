@@ -181,6 +181,9 @@
     .status { display: none; margin-top: 12px; padding: 11px 14px; border-radius: 12px; background: var(--surface-2); color: var(--muted); font-size: 15px; }
     .status.on { display: block; }
     .today { display: flex; gap: 12px; align-items: center; }
+    .glam { display: flex; flex-wrap: wrap; gap: 6px; }
+    .glam .chip { min-height: 44px; }
+    .glam .chip.sel .hint { color: var(--accent); }
     .today .em { font-size: 28px; }
   </style>
   <section class="panel on" id="p-go">
@@ -411,7 +414,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', glam:1, glamMins:[15,45,120], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -1116,14 +1119,57 @@ function showRoutes(fit){
        <div class="row" style="margin-top:10px"><button class="btn-sm" data-action="edit-place" data-id="${esc(pl.id)}">Edit place</button></div></div>`
     : `<div class="row" style="margin-top:4px"><button class="btn-sm" style="flex:1" data-action="quick-save-dest">☆ Save this place</button><button class="btn-sm" data-action="dest-home">🏠 Set as home</button></div>`;
   drawRoutes(fit); if(R.routes.some(r=>r.green==null||r.lit==null)||!R.detoured) setTimeout(sceneryFromMap, fit?900:50); }
-function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel]; if(!v||!r){ $('leavePlan').innerHTML=''; return; }
+/* Getting-ready levels: how long it takes to be ready to walk out the door. */
+const GLAM=[ { em:'🛍️', label:'Just errands' }, { em:'👔', label:'Dressed up' }, { em:'✨', label:'Full glam' } ];
+function glamMins(l){ const g=S.glamMins||[15,45,120]; return Math.max(0,+g[(l||1)-1]||0); }
+function glamPicker(cur,action){ return `<div class="glam">${GLAM.map((g,i)=>`<button class="chip${cur===i+1?' sel':''}" data-action="${action}" data-l="${i+1}">${g.em} ${g.label} <span class="hint">${mins(glamMins(i+1)*60)}</span></button>`).join('')}</div>`; }
+let curGlam=null;
+function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel];
+  if(!r){ $('leavePlan').innerHTML=''; return; }
+  if(!v){ $('leavePlan').innerHTML=`<div class="section-title">Your timing</div><div class="card"><div class="muted" style="font-size:15px">Set an <b>Arrive by</b> time on the Go tab to get leave and get-ready times, and reminders on your phone.</div></div>`; return; }
+  const level=curGlam||S.glam||1;
   const [h,m]=v.split(':').map(Number), arrive=new Date(); arrive.setHours(h,m,0,0); if(arrive<new Date()) arrive.setDate(arrive.getDate()+1);
-  const leave=new Date(arrive-(r.duration+S.buffer*60)*1000), ready=new Date(leave-S.ready*60000);
-  $('leavePlan').innerHTML=`<div class="section-title">Your timing</div><div class="card"><div class="timeline">
+  const leave=new Date(arrive-(r.duration+S.buffer*60)*1000), ready=new Date(leave-glamMins(level)*60000);
+  R.timing={ arrive, leave, ready, level };
+  $('leavePlan').innerHTML=`<div class="section-title">Your timing</div><div class="card">
+    <div class="label" style="margin-bottom:6px">How ready do you need to be?</div>${glamPicker(level,'glam')}
+    <div class="timeline" style="margin-top:12px">
     <div class="tl"><div class="nd"></div><b>${clock(ready)}</b><span>Get ready</span></div>
     <div class="tl"><div class="nd"></div><b>${clock(leave)}</b><span>Leave</span></div>
     <div class="tl"><div class="nd"></div><b>${clock(arrive)}</b><span>Arrive</span></div></div>
-    <div class="hint" style="text-align:center;margin-top:8px">Includes a ${S.buffer} minute cushion.</div></div>`; }
+    <div class="hint" style="text-align:center;margin-top:8px">Includes a ${S.buffer} minute cushion.</div>
+    <button class="btn-sm" style="width:100%;margin-top:12px" data-action="remind-now">🔔 Remind me on my phone</button></div>`; }
+/* Reminders: an event for your phone's calendar app, with alerts when it's
+   time to start getting ready, 30 minutes before you leave, and at leave time.
+   The calendar's alerts work even when Arriving is closed. */
+function icsDate(d){ return d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,''); }
+function icsText(t){ return String(t||'').replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/([,;])/g,'\\$1'); }
+function reminderFile(o){
+  const readyMins=Math.round((o.leave-o.ready)/60000), al=[];
+  if(readyMins>30) al.push([readyMins,'Time to start getting ready for '+o.name]);
+  al.push([30,'Leave for '+o.name+' in 30 minutes']); al.push([0,'Time to leave for '+o.name]);
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Arriving//EN','CALSCALE:GREGORIAN','BEGIN:VEVENT',
+    'UID:'+uid()+'@arriving','DTSTAMP:'+icsDate(new Date()),'DTSTART:'+icsDate(o.leave),'DTEND:'+icsDate(o.arrive),
+    'SUMMARY:'+icsText('Leave for '+o.name),'LOCATION:'+icsText(o.label||o.name),
+    'DESCRIPTION:'+icsText('Get ready '+clock(o.ready)+'. Leave '+clock(o.leave)+'. Arrive by '+clock(o.arrive)+'.'+(o.notes?'\n'+o.notes:''))];
+  al.forEach(([mm,msg])=>lines.push('BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+icsText(msg),'TRIGGER:'+(mm?'-PT'+mm+'M':'PT0M'),'END:VALARM'));
+  lines.push('END:VEVENT','END:VCALENDAR'); return lines.join('\r\n'); }
+function remindMe(o){
+  const ics=reminderFile(o), blob=new Blob([ics],{ type:'text/calendar' }), a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=('leave-for-'+o.name).replace(/[^a-z0-9]+/gi,'-').toLowerCase()+'.ics'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  /* while Arriving is open, it also pops up its own alerts */
+  inAppAlerts(o);
+  toast('Open the downloaded file to add it to your calendar'); }
+const alertTimers=[];
+function inAppAlerts(o){
+  if(!('Notification' in window)) return;
+  const go=()=>{ const readyMins=Math.round((o.leave-o.ready)/60000), list=[];
+    if(readyMins>30) list.push([o.ready,'Time to start getting ready','Leave for '+o.name+' at '+clock(o.leave)]);
+    list.push([new Date(o.leave-30*60000),'Leave in 30 minutes','Heading to '+o.name]); list.push([o.leave,'Time to leave','Heading to '+o.name+'. No rush, you planned for this.']);
+    list.forEach(([at,title,body])=>{ const ms=at-Date.now(); if(ms<0||ms>24*3600000) return;
+      alertTimers.push(setTimeout(()=>{ navigator.serviceWorker&&navigator.serviceWorker.ready ? navigator.serviceWorker.ready.then(r=>r.showNotification(title,{ body, icon:'./icon-192.png', tag:'arriving-'+title })).catch(()=>{ try{ new Notification(title,{ body }); }catch(e){} }) : (()=>{ try{ new Notification(title,{ body }); }catch(e){} })(); }, ms)); }); };
+  if(Notification.permission==='granted') go(); else if(Notification.permission!=='denied') Notification.requestPermission().then(p=>{ if(p==='granted') go(); }); }
 function renderBring(pl){ const items=pl&&pl.bring ? pl.bring.split('\n').map(s=>s.trim()).filter(Boolean) : [];
   $('bringBox').innerHTML = items.length ? `<div class="section-title">Before you go</div><div class="card" style="padding:8px 15px">${items.map((it,i)=>
     `<label class="check${bringState[i]?' on':''}"><input type="checkbox" data-bring="${i}"${bringState[i]?' checked':''}><span>${esc(it)}</span></label>`).join('')}</div>` : ''; }
@@ -1308,7 +1354,7 @@ function loadTour(r){
       if(!pg||!pg.extract||pg.missing!=null||/may refer to/i.test(pg.extract.slice(0,300))) continue;
       const chunks=cityFacts(pg.extract, t.town); if(!chunks.length) continue;
       found.push({ id:'town:'+t.town, title:t.town, town:true, lat:0, lng:0, along:Math.max(0,t.along-300), end:t.end+1500, side:'', d:0, chunks, fact:chunks[0],
-        url:'https://en.wikipedia.org/wiki/'+encodeURIComponent(pg.title.replace(/ /g,'_')) }); }
+        url:'https://en.wikipedia.org/wiki/'+encodeURIComponent(String(pg.title||name).replace(/ /g,'_')) }); }
     if(!found.length) return [];
     for(let i=0;i<found.length;i+=20){
       const ids=found.slice(i,i+20).filter(f=>!f.town).map(f=>f.id).join('|'); if(!ids) continue;
@@ -1479,7 +1525,7 @@ function afterPlaceChange(){ renderGo(); renderPlaces(); if(R.routes.length&&$('
    =========================================================================== */
 function fmtTime(hm){ const [h,m]=hm.split(':').map(Number), d=new Date(); d.setHours(h,m,0,0); return clock(d); }
 function tripTimes(t){ const arrive=new Date(t.date+'T'+t.time+':00'), leave=new Date(arrive-(t.duration+S.buffer*60)*1000);
-  return { arrive, leave, ready:new Date(leave-S.ready*60000) }; }
+  return { arrive, leave, ready:new Date(leave-glamMins(t.glam||S.glam||1)*60000) }; }
 function upcoming(){ return S.trips.filter(t=>t.status!=='done').sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)); }
 function renderLater(){ const list=upcoming(), done=S.trips.filter(t=>t.status==='done');
   const card=t=>{ const tt=tripTimes(t); return `<div class="card">
@@ -1487,7 +1533,8 @@ function renderLater(){ const list=upcoming(), done=S.trips.filter(t=>t.status==
     <span class="pill plain">${t.status==='done'?'done':'not started'}</span></div>
     ${t.status!=='done'?`<div class="timeline" style="margin-top:12px"><div class="tl"><div class="nd"></div><b>${clock(tt.ready)}</b><span>Get ready</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.leave)}</b><span>Leave</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.arrive)}</b><span>Arrive</span></div></div>`:''}
     ${t.notes?`<div class="notes-box" style="margin-top:10px">${esc(t.notes)}</div>`:''}
-    <div class="row" style="margin-top:10px">${t.status!=='done'?`<button class="btn-primary" data-action="trip-start" data-id="${esc(t.id)}">Go now</button><button class="btn-sm" data-action="trip-done" data-id="${esc(t.id)}">Mark done</button>`:''}
+    ${t.status!=='done'?`<div class="hint" style="text-align:center;margin-top:6px">${GLAM[(t.glam||1)-1].em} ${GLAM[(t.glam||1)-1].label}</div>`:''}
+    <div class="row wrapline" style="margin-top:10px">${t.status!=='done'?`<button class="btn-primary" data-action="trip-start" data-id="${esc(t.id)}">Go now</button><button class="btn-sm" data-action="trip-remind" data-id="${esc(t.id)}">🔔 Remind me</button><button class="btn-sm" data-action="trip-done" data-id="${esc(t.id)}">Mark done</button>`:''}
     <button class="btn-ghost" data-action="trip-remove" data-id="${esc(t.id)}">Remove</button></div></div>`; };
   $('laterList').innerHTML = (list.length?list.map(card).join(''):'<div class="card"><div class="empty">Nothing planned. After you look at routes, tap "Plan for later" to put a trip here with its leave time.</div></div>')+
     (done.length?'<div class="section-title">Done</div>'+done.slice(-5).reverse().map(card).join(''):''); }
@@ -1495,8 +1542,11 @@ function openPlanLater(){ const d=new Date(); const t=$('arriveBy').value||'';
   openModal(`<h3>Plan this trip</h3><div class="muted" style="margin-bottom:12px">To ${esc(R.to.name)}, about ${mins(R.routes[R.sel].duration)} on this route.</div>
     <div class="field"><label for="ptDate">Day</label><input type="date" id="ptDate" value="${localISO(d)}"></div>
     <div class="field"><label for="ptTime">Arrive by</label><input type="time" id="ptTime" value="${esc(t)}"></div>
+    <div class="field"><label>How ready do you need to be?</label>${glamPicker(curGlam||S.glam||1,'pt-glam')}</div>
     <div class="field"><label for="ptNotes">What it's for (optional)</label><textarea id="ptNotes" placeholder="Pick up the prints, ask about Saturday"></textarea></div>
-    <div class="modal-actions"><button class="btn-sm" data-action="close-modal">Cancel</button><button class="btn-primary" data-action="plan-save">Save trip</button></div>`); }
+    <div class="modal-actions"><button class="btn-sm" data-action="close-modal">Cancel</button><button class="btn-primary" data-action="plan-save">Save trip</button></div>
+    <div class="hint" style="margin-top:8px">After saving, tap 🔔 on the trip to put reminders on your phone.</div>`); ptGlam=curGlam||S.glam||1; }
+let ptGlam=1;
 
 /* ===========================================================================
    16. SETTINGS
@@ -1529,7 +1579,8 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sPitch">Voice pitch</label><select id="sPitch">${opt(0.8,S.pitch,'Lower')}${opt(1,S.pitch,'Normal')}${opt(1.2,S.pitch,'Higher')}</select></div>
     <div class="field"><label for="sReassure">Check-ins on long stretches</label><select id="sReassure">${opt('extra',S.reassure,'Extra: every 3 minutes')}${opt('normal',S.reassure,'Normal: every 6 minutes')}${opt('quiet',S.reassure,'Quiet: turns only')}</select></div>
     <div class="field"><label for="sEarly">First heads-up for each turn</label><select id="sEarly">${opt(3219,S.early,'2 miles before')}${opt(1609,S.early,'1 mile before')}${opt(805,S.early,'Half a mile before')}</select></div>
-    <div class="field"><label for="sReady">Getting-ready time before leaving (minutes)</label><input type="number" id="sReady" min="0" max="120" inputmode="numeric" value="${esc(S.ready)}"></div>
+    <div class="field"><label>Getting-ready time (minutes)</label><div class="row">
+      ${GLAM.map((g,i)=>`<div style="flex:1"><div class="hint">${g.em} ${g.label}</div><input type="number" id="sGlam${i+1}" min="0" max="300" inputmode="numeric" value="${glamMins(i+1)}" style="width:100%;min-height:46px;border:1px solid var(--border);border-radius:10px;padding:8px;font:inherit;background:var(--surface);color:var(--text)"></div>`).join('')}</div></div>
     <div class="field"><label for="sBuffer">Extra cushion on travel time (minutes)</label><input type="number" id="sBuffer" min="0" max="120" inputmode="numeric" value="${esc(S.buffer)}"></div>
     <div class="modal-actions"><button class="btn-ghost" data-action="close-modal">Cancel</button><button class="btn-primary" data-action="save-settings">Save</button></div>`); }
 
@@ -1554,7 +1605,7 @@ document.addEventListener('click', e=>{
   else if(a==='hear-voice') sampleVoice();
   else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
-    S.ready=Math.max(0,+$('sReady').value||0); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
+    S.glamMins=[1,2,3].map(i=>Math.max(0,+$('sGlam'+i).value||0)); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
   else if(a==='pick-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,false); }
   else if(a==='go-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,true); }
@@ -1608,10 +1659,14 @@ document.addEventListener('click', e=>{
   else if(a==='place-forget-route'){ if(editing&&editing.id){ delete editing.route; save(); } closeModal(); afterPlaceChange(); }
   else if(a==='place-delete'){ if(editing&&editing.id){ S.places=S.places.filter(x=>x.id!==editing.id); if(R.to&&R.to.placeId===editing.id) delete R.to.placeId; save(); } closeModal(); afterPlaceChange(); }
   else if(a==='plan-later') openPlanLater();
+  else if(a==='glam'){ curGlam=+b.dataset.l; S.glam=curGlam; save(); leavePlan(); }
+  else if(a==='pt-glam'){ ptGlam=+b.dataset.l; document.querySelectorAll('[data-action=pt-glam]').forEach(x=>x.classList.toggle('sel',+x.dataset.l===ptGlam)); }
+  else if(a==='remind-now'){ if(R.timing) remindMe({ ...R.timing, name:R.to.name, label:R.to.label||R.to.name }); }
+  else if(a==='trip-remind'){ const t=S.trips.find(x=>x.id===b.dataset.id); if(t){ const tt=tripTimes(t); remindMe({ ...tt, name:t.name, label:t.to&&t.to.label||t.name, notes:t.notes }); } }
   else if(a==='plan-save'){ const date=$('ptDate').value, time=$('ptTime').value; if(!date||!time){ toast('Pick a day and an arrive-by time'); return; }
     const pl=placeFor(R.to);
     S.trips.push({ id:uid(), name:R.to.name, emoji:pl?pl.emoji:'📍', to:{ lat:R.to.lat, lng:R.to.lng, name:R.to.name, label:R.to.label||'', placeId:R.to.placeId||null },
-      from:R.from&&R.from.name!=='Current location'?R.from:null, date, time, duration:R.routes[R.sel].duration, notes:$('ptNotes').value, status:'not started' });
+      from:R.from&&R.from.name!=='Current location'?R.from:null, date, time, glam:ptGlam, duration:R.routes[R.sel].duration, notes:$('ptNotes').value, status:'not started' });
     save(); closeModal(); renderGo(); toast('Planned for '+dayLabel(date).toLowerCase()); }
   else if(a==='trip-start'){ const t=S.trips.find(x=>x.id===b.dataset.id); if(!t) return; T.to=Object.assign({},t.to); T.from=t.from||null;
     $('toInput').value=t.name; $('fromInput').value=t.from?t.from.label||t.from.name:''; $('arriveBy').value=t.time; show('p-go'); find(); }
