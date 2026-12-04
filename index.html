@@ -167,6 +167,10 @@
     .tile.add { color: var(--muted); border-style: dashed; box-shadow: none; justify-content: center; }
     .results { list-style: none; margin: 6px 0 0; padding: 0; }
     .results button { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); background: transparent; padding: 10px 4px; min-height: 56px; font: inherit; font-size: 15.5px; color: var(--text); cursor: pointer; display: flex; gap: 12px; align-items: center; }
+    .results .rrow { display: flex; align-items: stretch; }
+    .results .rrow > button:first-child { flex: 1; }
+    .results .star { width: 52px; flex: none; justify-content: center; font-size: 22px; color: var(--faint); border-bottom: 1px solid var(--border) !important; }
+    .results .star.on { color: var(--attention); }
     .results .rem { font-size: 22px; width: 30px; text-align: center; flex: none; }
     .results .rtx { display: flex; flex-direction: column; line-height: 1.3; }
     .results .rtx b { font-size: 16px; }
@@ -977,8 +981,14 @@ const T={ from:null, to:null };
 const EMOJIS=['📍','🏠','💼','🛒','☕','🍽️','🏋️','🏥','🦷','🏫','🎵','🌳','⛪','🏟️','✈️','⭐'];
 function renderGo(){
   $('keyCard').hidden=!!S.key;
-  $('placeTiles').innerHTML = S.places.map(p=>`<button class="tile${T.to&&T.to.placeId===p.id?' sel':''}" data-action="pick-place" data-id="${esc(p.id)}"><span class="em">${esc(p.emoji||'📍')}</span><span class="nm">${esc(p.name)}</span></button>`).join('')
-    + (S.places.length<3 ? `<button class="tile add" data-action="new-place-help"><span class="nm">+ Save places for one-tap trips</span></button>` : '');
+  const home=specialPlace('home'), work=specialPlace('work');
+  const rest=S.places.filter(p=>p!==home&&p!==work);
+  const tile=p=>`<button class="tile${T.to&&T.to.placeId===p.id?' sel':''}" data-action="go-place" data-id="${esc(p.id)}"><span class="em">${esc(p.emoji||'📍')}</span><span class="nm">${esc(p.name)}</span></button>`;
+  $('placeTiles').innerHTML =
+      (home?tile(home):`<button class="tile add" data-action="set-special" data-kind="home"><span class="em">🏠</span><span class="nm">Set home</span></button>`)
+    + (work?tile(work):`<button class="tile add" data-action="set-special" data-kind="work"><span class="em">💼</span><span class="nm">Set work</span></button>`)
+    + rest.map(tile).join('')
+    + (rest.length<2 ? `<button class="tile add" data-action="new-place-help"><span class="em">☆</span><span class="nm">Tap ☆ on any search result to save it</span></button>` : '');
   const today=localISO(new Date()), next=upcoming().find(t=>t.date===today);
   $('todayBox').innerHTML = next ? `<div class="card accent today"><span class="em">${esc(next.emoji||'📍')}</span><div style="flex:1"><div class="section-title" style="margin:0">Today</div>
     <div><strong>${esc(next.name)}</strong>, arrive ${esc(fmtTime(next.time))}</div><div class="muted" style="font-size:15px">Get ready ${clock(tripTimes(next).ready)}, leave ${clock(tripTimes(next).leave)}</div></div>
@@ -1034,7 +1044,7 @@ async function addressSearch(q){
   return go(base); }
 function bindSearch(inp,list,which){ let t, tok=0;
   const pick=r=>{ T[which]={ lat:r.lat, lng:r.lng, name:r.name, label:r.label }; inp.value=r.label; list.innerHTML=''; renderGo(); };
-  const row=(r,i)=>`<li><button data-i="${i}"><span class="rem">${esc(r.em)}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}${r.d!=null?`${r.addr?' · ':''}${miles(r.d)} away`:''}</span></span></button></li>`;
+  const row=(r,i)=>`<li class="rrow"><button data-i="${i}"><span class="rem">${esc(r.em)}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}${r.d!=null?`${r.addr?' · ':''}${miles(r.d)} away`:''}</span></span></button>${which==='to'?`<button class="star${savedAt(r)?' on':''}" data-star="${i}" aria-label="Save ${esc(r.name)}">${savedAt(r)?'★':'☆'}</button>`:''}</li>`;
   const run=async q=>{ const my=++tok; let poi=null, geo=null, err=null;
     if(!here) await Promise.race([locateOnce().catch(()=>{}), new Promise(r=>setTimeout(r,4000))]);
     const draw=()=>{ if(my!==tok) return;
@@ -1046,6 +1056,7 @@ function bindSearch(inp,list,which){ let t, tok=0;
       const tip = !here&&!S.lastHere&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
       list.innerHTML=head+all.map(row).join('')+wait+none+tip;
       list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return;
+        if(b.dataset.star!=null){ const r=all[+b.dataset.star]; const pl=quickSave(r); b.textContent='★'; b.classList.add('on'); toastAction('Saved '+pl.name+' to your places','Edit',()=>openPlace(pl)); return; }
         if(b.dataset.i==='here'){ T.from=null; inp.value='My current location'; list.innerHTML=''; locateOnce().then(()=>toast('Starting from where you are now')).catch(e=>status('planStatus',e.message)); return; } pick(all[+b.dataset.i]); }; };
     draw();
     if(!here) locateOnce().then(()=>{ if(my===tok) run(q); }).catch(()=>{});
@@ -1103,7 +1114,7 @@ function showRoutes(fit){
   $('placeBox').innerHTML = pl
     ? `<div class="section-title">About ${esc(pl.name)}</div><div class="card">${pl.notes?`<div class="notes-box">${esc(pl.notes)}</div>`:'<div class="empty">No notes yet. Parking, which door, how busy it gets.</div>'}
        <div class="row" style="margin-top:10px"><button class="btn-sm" data-action="edit-place" data-id="${esc(pl.id)}">Edit place</button></div></div>`
-    : `<button class="btn-sm" style="width:100%;margin-top:4px" data-action="save-place">Save this place</button>`;
+    : `<div class="row" style="margin-top:4px"><button class="btn-sm" style="flex:1" data-action="quick-save-dest">☆ Save this place</button><button class="btn-sm" data-action="dest-home">🏠 Set as home</button></div>`;
   drawRoutes(fit); if(R.routes.some(r=>r.green==null||r.lit==null)||!R.detoured) setTimeout(sceneryFromMap, fit?900:50); }
 function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel]; if(!v||!r){ $('leavePlan').innerHTML=''; return; }
   const [h,m]=v.split(':').map(Number), arrive=new Date(); arrive.setHours(h,m,0,0); if(arrive<new Date()) arrive.setDate(arrive.getDate()+1);
@@ -1389,6 +1400,36 @@ function renderPlaces(){
     ${p.bring?`<div class="hint" style="margin-top:8px">Bring: ${esc(p.bring.split('\n').filter(Boolean).join(', '))}</div>`:''}
     <div class="row" style="margin-top:10px"><button class="btn-primary" data-action="go-place" data-id="${esc(p.id)}">Go here</button><button class="btn-sm" data-action="edit-place" data-id="${esc(p.id)}">Edit</button></div></div>`).join('')
     : '<div class="card"><div class="empty">No places yet. Search for a destination on the Go tab, then tap "Save this place" under the routes.</div></div>'; }
+function specialPlace(kind){ return S.places.find(p=>p.kind===kind) || S.places.find(p=>kind==='home' ? /^home$/i.test(p.name)||p.emoji==='🏠' : /^work$/i.test(p.name)||p.emoji==='💼'); }
+function savedAt(r){ return S.places.find(p=>hav([p.lat,p.lng],[r.lat,r.lng])<60); }
+function guessEmoji(r){ if(r.em&&r.em!=='📍'&&r.em!=='🏠') return r.em; const n=(r.name||'').toLowerCase();
+  return /coffee|starbucks|cafe|dutch bros/.test(n)?'☕':/gym|fitness|planet fitness|ymca/.test(n)?'🏋️':/hospital|clinic|medical|urgent care/.test(n)?'🏥':/dent/.test(n)?'🦷':/school|elementary|high school|college|university/.test(n)?'🏫':/church|chapel/.test(n)?'⛪':/park|lake|trail/.test(n)?'🌳':/airport/.test(n)?'✈️':/stadium|arena|field/.test(n)?'🏟️':/target|walmart|kroger|market|grocery|costco|h-e-b|tom thumb|aldi/.test(n)?'🛒':/restaurant|grill|pizza|taco|burger|kitchen|bbq/.test(n)?'🍽️':'📍'; }
+function quickSave(r,kind){ let pl=savedAt(r);
+  if(!pl){ pl={ id:uid(), name:r.name||'Saved place', emoji:guessEmoji(r), label:r.label||'', lat:r.lat, lng:r.lng, notes:'', bring:'' }; S.places.push(pl); }
+  if(kind){ S.places.forEach(p=>{ if(p!==pl&&p.kind===kind) delete p.kind; }); pl.kind=kind; pl.name=kind==='home'?'Home':'Work'; pl.emoji=kind==='home'?'🏠':'💼'; }
+  save(); renderGo(); renderPlaces(); return pl; }
+function toastAction(msg,label,fn){ const root=$('toastRoot'); root.innerHTML='<div class="toast" style="display:flex;gap:14px;align-items:center"><span>'+esc(msg)+'</span><button id="toastBtn" style="all:unset;font-weight:800;cursor:pointer;text-decoration:underline">'+esc(label)+'</button></div>';
+  $('toastBtn').onclick=()=>{ root.innerHTML=''; fn(); }; clearTimeout(toast._t); toast._t=setTimeout(()=>{ root.innerHTML=''; },5000); }
+let specialKind='home', specialRes=[];
+function openSpecial(kind){ specialKind=kind; specialRes=[]; const nm=kind==='home'?'home':'work', em=kind==='home'?'🏠':'💼';
+  openModal(`<h3>${em} Set your ${nm}</h3>
+    <button class="btn-primary wide" data-action="special-here">📍 Use where I am right now</button>
+    <div class="hint" style="text-align:center;margin:10px 0">or</div>
+    <div class="field"><label for="spIn">Search the address</label><input type="text" id="spIn" placeholder="Street address or place" autocomplete="off"></div>
+    <ul class="results" id="spRes"></ul>
+    <div class="modal-actions"><button class="btn-ghost" data-action="close-modal">Cancel</button></div>`);
+  let t; $('spIn').addEventListener('input',e=>{ clearTimeout(t); const q=e.target.value.trim(); if(q.length<3){ $('spRes').innerHTML=''; return; }
+    t=setTimeout(async()=>{ $('spRes').innerHTML='<li class="empty">Looking...</li>';
+      const [a,b2]=await Promise.all([ S.key?addressSearch(q).catch(()=>[]):Promise.resolve([]), nearbyPlaces(q).catch(()=>[]) ]);
+      specialRes=a.concat(b2.filter(x=>!a.some(y=>hav([x.lat,x.lng],[y.lat,y.lng])<80))).slice(0,8);
+      $('spRes').innerHTML=specialRes.map((r,i)=>`<li><button data-action="special-pick" data-i="${i}"><span class="rem">${esc(r.em||'📍')}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}</span></span></button></li>`).join('')||'<li class="empty">Nothing found. Try adding the city.</li>'; },450); });
+  setTimeout(()=>$('spIn').focus(),50); }
+async function specialHere(){ try { const p=await locateOnce();
+    const j=await photon(`${PHOTON}/reverse?lat=${p[0]}&lon=${p[1]}&limit=1`,6000); const f=j&&j.features&&j.features[0];
+    const r=f?photonRow(f,'🏠',null):{ name:'', addr:'', label:'' };
+    const pl=quickSave({ lat:p[0], lng:p[1], name:specialKind, label:r.label||r.addr||'', em:'🏠' }, specialKind);
+    if(r.addr||r.label) pl.label=r.addr||r.label; save(); closeModal(); renderGo(); toast((specialKind==='home'?'Home':'Work')+' saved'); }
+  catch(e){ toast(e.message); } }
 function ensurePlace(){ let pl=placeFor(R.to); if(pl) return pl;
   pl={ id:uid(), name:R.to.name||'Saved place', emoji:'📍', label:R.to.label||'', lat:R.to.lat, lng:R.to.lng, notes:'', bring:'' };
   S.places.push(pl); R.to.placeId=pl.id; T.to=R.to; save(); return pl; }
@@ -1396,6 +1437,7 @@ let editing=null, pickEmoji='📍';
 function openPlace(p){ editing=p; pickEmoji=p.emoji||'📍';
   openModal(`<h3>${p.id?'Edit place':'Save place'}</h3>
     <div class="label">Icon</div><div class="row wrapline" id="emojiRow" style="gap:6px;margin-bottom:12px">${EMOJIS.map(e=>`<button class="iconbtn" data-action="pick-emoji" data-e="${e}" style="font-size:20px;${e===pickEmoji?'border-color:var(--accent);background:var(--accent-soft)':''}">${e}</button>`).join('')}</div>
+    <div class="row" style="margin-bottom:12px"><button class="btn-sm" data-action="make-kind" data-kind="home">🏠 This is home</button><button class="btn-sm" data-action="make-kind" data-kind="work">💼 This is work</button></div>
     <div class="field"><label for="plName">Name</label><input type="text" id="plName" value="${esc(p.name||'')}"></div>
     <div class="field"><label for="plNotes">Notes for arriving</label><textarea id="plNotes" placeholder="Where to park, which door to use, how busy or loud it usually is">${esc(p.notes||'')}</textarea></div>
     <div class="field"><label for="plBring">Bring list (one per line)</label><textarea id="plBring" placeholder="Wallet&#10;Gym bag&#10;Headphones">${esc(p.bring||'')}</textarea></div>
@@ -1489,7 +1531,12 @@ document.addEventListener('click', e=>{
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
   else if(a==='pick-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,false); }
   else if(a==='go-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,true); }
-  else if(a==='new-place-help') toast('Search a destination on Go, then tap "Save this place"');
+  else if(a==='set-special') openSpecial(b.dataset.kind);
+  else if(a==='special-here') specialHere();
+  else if(a==='special-pick'){ const r=specialRes[+b.dataset.i]; if(r){ const pl=quickSave({ ...r, name:specialKind }, specialKind); pl.label=r.addr||r.label||''; save(); closeModal(); renderGo(); toast((specialKind==='home'?'Home':'Work')+' saved'); } }
+  else if(a==='make-kind'){ const k=b.dataset.kind; if(editing){ $('plName').value=k==='home'?'Home':'Work'; pickEmoji=k==='home'?'🏠':'💼'; editing._kind=k;
+      document.querySelectorAll('#emojiRow .iconbtn').forEach(x=>{ const on=x.dataset.e===pickEmoji; x.style.borderColor=on?'var(--accent)':''; x.style.background=on?'var(--accent-soft)':''; }); } }
+  else if(a==='new-place-help'){ show('p-go'); $('toInput').focus(); toast('Search for a place, then tap ☆ to save it'); }
   else if(a==='find') find();
   else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
   else if(a==='cat'){ bindSearch.to(b.dataset.q); }
@@ -1524,10 +1571,12 @@ document.addEventListener('click', e=>{
   else if(a==='lock'){ const pl=ensurePlace(), r=R.routes[R.sel];
     pl.route={ coords:r.coords, steps:r.steps, distance:r.distance, duration:r.duration, turns:r.turns, tricky:r.tricky, rb:r.rb||0, hwy:r.hwy||0, green:r.green??null, lit:r.lit??null, tags:[] };
     save(); r.tags=['Your usual route']; showRoutes(false); renderGo(); toast('This is now your usual route to '+pl.name); }
+  else if(a==='quick-save-dest'){ const pl=quickSave({ lat:R.to.lat, lng:R.to.lng, name:R.to.name, label:R.to.label||'', em:'📍' }); R.to.placeId=pl.id; T.to=R.to; showRoutes(false); toastAction('Saved '+pl.name,'Add notes',()=>openPlace(pl)); }
+  else if(a==='dest-home'){ const pl=quickSave({ lat:R.to.lat, lng:R.to.lng, name:R.to.name, label:R.to.label||'' },'home'); pl.label=R.to.label||pl.label; save(); R.to.placeId=pl.id; T.to=R.to; showRoutes(false); toast('Home saved'); }
   else if(a==='save-place') openPlace({ name:R.to.name, notes:'', bring:'' });
   else if(a==='edit-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) openPlace(p); }
   else if(a==='pick-emoji'){ pickEmoji=b.dataset.e; document.querySelectorAll('#emojiRow .iconbtn').forEach(x=>{ const on=x.dataset.e===pickEmoji; x.style.borderColor=on?'var(--accent)':''; x.style.background=on?'var(--accent-soft)':''; }); }
-  else if(a==='place-save'){ let p=editing; if(!p.id) p=ensurePlace(); p.name=$('plName').value.trim()||p.name; p.emoji=pickEmoji; p.notes=$('plNotes').value; p.bring=$('plBring').value;
+  else if(a==='place-save'){ let p=editing; if(!p.id) p=ensurePlace(); p.name=$('plName').value.trim()||p.name; p.emoji=pickEmoji; if(editing&&editing._kind){ const k=editing._kind; delete editing._kind; S.places.forEach(x=>{ if(x!==p&&x.kind===k) delete x.kind; }); p.kind=k; } p.notes=$('plNotes').value; p.bring=$('plBring').value;
     if(R.to&&R.to.placeId===p.id) R.to.name=p.name; save(); closeModal(); afterPlaceChange(); toast('Saved'); }
   else if(a==='place-forget-route'){ if(editing&&editing.id){ delete editing.route; save(); } closeModal(); afterPlaceChange(); }
   else if(a==='place-delete'){ if(editing&&editing.id){ S.places=S.places.filter(x=>x.id!==editing.id); if(R.to&&R.to.placeId===editing.id) delete R.to.placeId; save(); } closeModal(); afterPlaceChange(); }
