@@ -162,7 +162,14 @@
     .tile.sel { border-color: var(--accent); background: var(--accent-soft); }
     .tile.add { color: var(--muted); border-style: dashed; box-shadow: none; justify-content: center; }
     .results { list-style: none; margin: 6px 0 0; padding: 0; }
-    .results button { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); background: transparent; padding: 11px 4px; min-height: 48px; font: inherit; font-size: 15.5px; color: var(--text); cursor: pointer; }
+    .results button { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--border); background: transparent; padding: 10px 4px; min-height: 56px; font: inherit; font-size: 15.5px; color: var(--text); cursor: pointer; display: flex; gap: 12px; align-items: center; }
+    .results .rem { font-size: 22px; width: 30px; text-align: center; flex: none; }
+    .results .rtx { display: flex; flex-direction: column; line-height: 1.3; }
+    .results .rtx b { font-size: 16px; }
+    .results .rtx span { color: var(--muted); font-size: 14px; }
+    .results li.empty, .results li.hint { list-style: none; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip { min-height: 40px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); padding: 6px 13px; font: inherit; font-size: 14.5px; color: var(--text); cursor: pointer; }
     .status { display: none; margin-top: 12px; padding: 11px 14px; border-radius: 12px; background: var(--surface-2); color: var(--muted); font-size: 15px; }
     .status.on { display: block; }
     .today { display: flex; gap: 12px; align-items: center; }
@@ -180,7 +187,8 @@
     <div class="card">
       <div class="field">
         <label for="toInput">Where to?</label>
-        <input type="text" id="toInput" placeholder="Search an address or place" autocomplete="off">
+        <input type="text" id="toInput" placeholder="Search a place, business or address" autocomplete="off">
+        <div class="chips" id="catChips"></div>
         <ul class="results" id="toResults"></ul>
       </div>
       <div class="field">
@@ -670,16 +678,72 @@ function renderGo(){
   $('todayBox').innerHTML = next ? `<div class="card accent today"><span class="em">${esc(next.emoji||'📍')}</span><div style="flex:1"><div class="section-title" style="margin:0">Today</div>
     <div><strong>${esc(next.name)}</strong>, arrive ${esc(fmtTime(next.time))}</div><div class="muted" style="font-size:15px">Get ready ${clock(tripTimes(next).ready)}, leave ${clock(tripTimes(next).leave)}</div></div>
     <button class="btn-primary" data-action="trip-start" data-id="${esc(next.id)}">Go</button></div>` : ''; }
-function bindSearch(inp,list,which){ let t;
+/* Search: nearby businesses first (OpenStreetMap, sorted by distance),
+   then addresses (openrouteservice). Category words like "gas" or "coffee"
+   search by type. Needs location to find "the closest one". */
+const CATS=[
+  { k:/^(gas|gas stations?|fuel)$/i, label:'Gas', em:'⛽', q:'nwr["amenity"="fuel"]' },
+  { k:/^(coffee|cafes?|coffee shops?)$/i, label:'Coffee', em:'☕', q:'nwr["amenity"="cafe"]' },
+  { k:/^(food|restaurants?|eat|lunch|dinner|breakfast)$/i, label:'Food', em:'🍽️', q:'nwr["amenity"~"^(restaurant|fast_food)$"]' },
+  { k:/^(grocery|groceries|supermarkets?|grocery stores?)$/i, label:'Grocery', em:'🛒', q:'nwr["shop"~"^(supermarket|grocery)$"]' },
+  { k:/^(parking)$/i, label:'Parking', em:'🅿️', q:'nwr["amenity"="parking"]["access"!="private"]' },
+  { k:/^(pharmacy|pharmacies|drugstore)$/i, label:'Pharmacy', em:'💊', q:'nwr["amenity"="pharmacy"]' },
+  { k:/^(ev|charging|ev charging|chargers?)$/i, label:'EV charging', em:'🔌', q:'nwr["amenity"="charging_station"]' },
+  { k:/^(bathrooms?|restrooms?|toilets?)$/i, label:'Restroom', em:'🚻', q:'nwr["amenity"="toilets"]' },
+  { k:/^(parks?)$/i, label:'Park', em:'🌳', q:'nwr["leisure"="park"]' } ];
+function addrOf(t){ const a=[ [t['addr:housenumber'],t['addr:street']].filter(Boolean).join(' '), t['addr:city'] ].filter(Boolean).join(', '); return a; }
+async function nearbyPlaces(q){
+  if(!here) return [];
+  const cat=CATS.find(c=>c.k.test(q.trim())), a=`(around:${cat?10000:32000},${here[0]},${here[1]})`;
+  let body;
+  if(cat) body=`${cat.q}${a};`;
+  else { const rx=q.trim().replace(/[.*+?^${}()|[\]\\"]/g,'\\$&');
+    body=`nwr["brand"~"${rx}",i]${a};nwr["name"~"${rx}",i]["shop"]${a};nwr["name"~"${rx}",i]["amenity"]${a};nwr["name"~"${rx}",i]["tourism"]${a};nwr["name"~"${rx}",i]["leisure"]${a};`; }
+  const j=await overpass(`[out:json][timeout:12];(${body});out center tags 80;`,13000);
+  const out=[];
+  ((j&&j.elements)||[]).forEach(e=>{ const la=e.lat??(e.center&&e.center.lat), lo=e.lon??(e.center&&e.center.lon); if(la==null) return;
+    const t=e.tags||{}, name=t.name||t.brand||(cat&&cat.label)||q;
+    const d=hav(here,[la,lo]);
+    if(out.some(o=>o.name===name&&hav([o.lat,o.lng],[la,lo])<150)) return;
+    out.push({ name, lat:la, lng:lo, label:[name,addrOf(t)].filter(Boolean).join(', '), addr:addrOf(t), d, em:cat?cat.em:'📍' }); });
+  return out.sort((x,y)=>x.d-y.d).slice(0,8); }
+async function addressSearch(q){
+  const base=`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
+  const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error('Search did not work. Check your key in Settings.');
+    const j=await r.json(); return (j.features||[]).map(f=>{ const la=f.geometry.coordinates[1], lo=f.geometry.coordinates[0], lab=f.properties.label||'';
+      return { name:f.properties.name||lab.split(',')[0], label:lab, addr:lab.split(',').slice(1).join(',').trim(), lat:la, lng:lo, d:here?hav(here,[la,lo]):null, em:'🏠' }; }); };
+  if(here){ const f=`&focus.point.lat=${here[0]}&focus.point.lon=${here[1]}`;
+    const near=await go(base+f+`&boundary.circle.lat=${here[0]}&boundary.circle.lon=${here[1]}&boundary.circle.radius=80`).catch(()=>[]);
+    if(near.length) return near.sort((x,y)=>x.d-y.d);
+    return go(base+f); }
+  return go(base); }
+function bindSearch(inp,list,which){ let t, tok=0;
+  const pick=r=>{ T[which]={ lat:r.lat, lng:r.lng, name:r.name, label:r.label }; inp.value=r.label; list.innerHTML=''; renderGo(); };
+  const row=(r,i)=>`<li><button data-i="${i}"><span class="rem">${esc(r.em)}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}${r.d!=null?`${r.addr?' · ':''}${miles(r.d)} away`:''}</span></span></button></li>`;
+  const run=async q=>{ const my=++tok; let poi=null, geo=null, err=null;
+    if(!here) await locateOnce().catch(()=>{});
+    const draw=()=>{ if(my!==tok) return;
+      const g=(geo||[]).filter(x=>!(poi||[]).some(p=>hav([p.lat,p.lng],[x.lat,x.lng])<120));
+      const all=(poi||[]).concat(g).sort((x,y)=>(x.d??1e12)-(y.d??1e12));
+      const head = which==='from' ? `<li><button data-i="here"><span class="rem">📍</span><span class="rtx"><b>My current location</b></span></button></li>` : '';
+      const wait = (poi===null||geo===null) ? '<li class="empty">Looking nearby...</li>' : '';
+      const none = (!all.length&&poi!==null&&geo!==null) ? `<li class="empty">${esc(err||'Nothing found. Try adding the city.')}</li>` : '';
+      const tip = !here&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
+      list.innerHTML=head+all.map(row).join('')+wait+none+tip;
+      list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return;
+        if(b.dataset.i==='here'){ T.from=null; inp.value=''; list.innerHTML=''; return; } pick(all[+b.dataset.i]); }; };
+    draw();
+    nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
+    if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
+    else addressSearch(q).then(r=>{ geo=r; draw(); }).catch(e=>{ geo=[]; err=e.message; draw(); }); };
   inp.addEventListener('input',()=>{ clearTimeout(t); T[which]=null; const q=inp.value.trim();
-    if(q.length<3){ list.innerHTML=''; return; }
+    if(q.length<2){ list.innerHTML=''; tok++; return; }
     if(!S.key){ list.innerHTML='<li class="empty">Add your key in Settings to search.</li>'; return; }
-    t=setTimeout(async()=>{ try { const res=await geocode(q);
-      list.innerHTML=res.map((r,i)=>`<li><button data-i="${i}">${esc(r.label)}</button></li>`).join('')||'<li class="empty">Nothing found. Try adding the city.</li>';
-      list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return; const r=res[+b.dataset.i];
-        T[which]={ ...r, name:r.label.split(',')[0] }; inp.value=r.label; list.innerHTML=''; renderGo(); }; }
-      catch(e){ list.innerHTML=`<li class="empty">${esc(e.message)}</li>`; } },450); }); }
+    t=setTimeout(()=>run(q),500); });
+  inp.addEventListener('focus',()=>{ if(!here) locateOnce().catch(()=>{}); });
+  bindSearch[which]=q=>{ inp.value=q; inp.focus(); clearTimeout(t); run(q); }; }
 bindSearch($('toInput'),$('toResults'),'to'); bindSearch($('fromInput'),$('fromResults'),'from');
+$('catChips').innerHTML=CATS.slice(0,6).map(c=>`<button class="chip" data-action="cat" data-q="${esc(c.label)}">${c.em} ${esc(c.label)}</button>`).join('');
 function placeFor(t){ return t&&t.placeId ? S.places.find(p=>p.id===t.placeId) : null; }
 async function find(){
   if(!S.key){ status('planStatus','Add your openrouteservice key in Settings first.'); return; }
@@ -951,6 +1015,7 @@ document.addEventListener('click', e=>{
   else if(a==='go-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,true); }
   else if(a==='new-place-help') toast('Search a destination on Go, then tap "Save this place"');
   else if(a==='find') find();
+  else if(a==='cat'){ if(!S.key){ status('planStatus','Add your openrouteservice key in Settings first.'); return; } bindSearch.to(b.dataset.q); }
   else if(a==='back-go') show('p-go');
   else if(a==='back-routes'){ if('speechSynthesis' in window) speechSynthesis.cancel(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
   else if(a==='sel-route'){ R.sel=+b.dataset.i; showRoutes(false); }
