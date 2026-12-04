@@ -414,7 +414,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', glam:1, glamMins:[15,45,120], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', glam:1, glamRange:[[15,15],[45,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -994,7 +994,7 @@ function renderGo(){
     + (rest.length<2 ? `<button class="tile add" data-action="new-place-help"><span class="em">☆</span><span class="nm">Tap ☆ on any search result to save it</span></button>` : '');
   const today=localISO(new Date()), next=upcoming().find(t=>t.date===today);
   $('todayBox').innerHTML = next ? `<div class="card accent today"><span class="em">${esc(next.emoji||'📍')}</span><div style="flex:1"><div class="section-title" style="margin:0">Today</div>
-    <div><strong>${esc(next.name)}</strong>, arrive ${esc(fmtTime(next.time))}</div><div class="muted" style="font-size:15px">Get ready ${clock(tripTimes(next).ready)}, leave ${clock(tripTimes(next).leave)}</div></div>
+    <div><strong>${esc(next.name)}</strong>, arrive ${esc(fmtTime(next.time))}</div><div class="muted" style="font-size:15px">Get ready ${readyLabel(tripTimes(next).leave,tripTimes(next).level)}, leave ${clock(tripTimes(next).leave)}</div></div>
     <button class="btn-primary" data-action="trip-start" data-id="${esc(next.id)}">Go</button></div>` : ''; }
 /* Search: nearby businesses first (OpenStreetMap, sorted by distance),
    then addresses (openrouteservice). Category words like "gas" or "coffee"
@@ -1121,8 +1121,15 @@ function showRoutes(fit){
   drawRoutes(fit); if(R.routes.some(r=>r.green==null||r.lit==null)||!R.detoured) setTimeout(sceneryFromMap, fit?900:50); }
 /* Getting-ready levels: how long it takes to be ready to walk out the door. */
 const GLAM=[ { em:'🛍️', label:'Just errands' }, { em:'👔', label:'Dressed up' }, { em:'✨', label:'Full glam' } ];
-function glamMins(l){ const g=S.glamMins||[15,45,120]; return Math.max(0,+g[(l||1)-1]||0); }
-function glamPicker(cur,action){ return `<div class="glam">${GLAM.map((g,i)=>`<button class="chip${cur===i+1?' sel':''}" data-action="${action}" data-l="${i+1}">${g.em} ${g.label} <span class="hint">${mins(glamMins(i+1)*60)}</span></button>`).join('')}</div>`; }
+/* each level is a window: [shortest, longest] minutes to get ready */
+const GLAM_DEF=[[15,15],[45,75],[120,120]];
+function glamRange(l){ const g=(S.glamRange&&S.glamRange[(l||1)-1])||GLAM_DEF[(l||1)-1]; const lo=Math.max(0,+g[0]||0), hi=Math.max(lo,+g[1]||lo); return [lo,hi]; }
+function glamMins(l){ return glamRange(l)[1]; }
+function rangeText(l){ const [lo,hi]=glamRange(l); return lo===hi?mins(lo*60):mins(lo*60).replace(/ min$/,'')+(lo<60&&hi>=60?' min':'')+'–'+mins(hi*60); }
+function glamPicker(cur,action){ return `<div class="glam">${GLAM.map((g,i)=>`<button class="chip${cur===i+1?' sel':''}" data-action="${action}" data-l="${i+1}">${g.em} ${g.label} <span class="hint">${rangeText(i+1)}</span></button>`).join('')}</div>`; }
+function readyLabel(leave,level){ const [lo,hi]=glamRange(level), a=new Date(leave-hi*60000), b=new Date(leave-lo*60000);
+  if(lo===hi) return clock(a); const ta=clock(a), tb=clock(b), sa=ta.split(' '), sb=tb.split(' ');
+  return (sa[1]===sb[1]?sa[0]:ta)+'–'+tb; }
 let curGlam=null;
 function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel];
   if(!r){ $('leavePlan').innerHTML=''; return; }
@@ -1130,11 +1137,11 @@ function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel];
   const level=curGlam||S.glam||1;
   const [h,m]=v.split(':').map(Number), arrive=new Date(); arrive.setHours(h,m,0,0); if(arrive<new Date()) arrive.setDate(arrive.getDate()+1);
   const leave=new Date(arrive-(r.duration+S.buffer*60)*1000), ready=new Date(leave-glamMins(level)*60000);
-  R.timing={ arrive, leave, ready, level };
+  R.timing={ arrive, leave, ready, level, readyLo:new Date(leave-glamRange(level)[0]*60000) };
   $('leavePlan').innerHTML=`<div class="section-title">Your timing</div><div class="card">
     <div class="label" style="margin-bottom:6px">How ready do you need to be?</div>${glamPicker(level,'glam')}
     <div class="timeline" style="margin-top:12px">
-    <div class="tl"><div class="nd"></div><b>${clock(ready)}</b><span>Get ready</span></div>
+    <div class="tl"><div class="nd"></div><b>${readyLabel(leave,level)}</b><span>Start getting ready</span></div>
     <div class="tl"><div class="nd"></div><b>${clock(leave)}</b><span>Leave</span></div>
     <div class="tl"><div class="nd"></div><b>${clock(arrive)}</b><span>Arrive</span></div></div>
     <div class="hint" style="text-align:center;margin-top:8px">Includes a ${S.buffer} minute cushion.</div>
@@ -1145,13 +1152,14 @@ function leavePlan(){ const v=$('arriveBy').value, r=R.routes[R.sel];
 function icsDate(d){ return d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,''); }
 function icsText(t){ return String(t||'').replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/([,;])/g,'\\$1'); }
 function reminderFile(o){
-  const readyMins=Math.round((o.leave-o.ready)/60000), al=[];
-  if(readyMins>30) al.push([readyMins,'Time to start getting ready for '+o.name]);
+  const readyMins=Math.round((o.leave-o.ready)/60000), loMins=o.readyLo?Math.round((o.leave-o.readyLo)/60000):readyMins, al=[];
+  if(loMins<readyMins){ if(readyMins>30) al.push([readyMins,'Good time to start getting ready for '+o.name]); if(loMins>30) al.push([loMins,'Start getting ready now for '+o.name]); }
+  else if(readyMins>30) al.push([readyMins,'Time to start getting ready for '+o.name]);
   al.push([30,'Leave for '+o.name+' in 30 minutes']); al.push([0,'Time to leave for '+o.name]);
   const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Arriving//EN','CALSCALE:GREGORIAN','BEGIN:VEVENT',
     'UID:'+uid()+'@arriving','DTSTAMP:'+icsDate(new Date()),'DTSTART:'+icsDate(o.leave),'DTEND:'+icsDate(o.arrive),
     'SUMMARY:'+icsText('Leave for '+o.name),'LOCATION:'+icsText(o.label||o.name),
-    'DESCRIPTION:'+icsText('Get ready '+clock(o.ready)+'. Leave '+clock(o.leave)+'. Arrive by '+clock(o.arrive)+'.'+(o.notes?'\n'+o.notes:''))];
+    'DESCRIPTION:'+icsText('Start getting ready '+(o.level?readyLabel(o.leave,o.level):clock(o.ready))+'. Leave '+clock(o.leave)+'. Arrive by '+clock(o.arrive)+'.'+(o.notes?'\n'+o.notes:''))];
   al.forEach(([mm,msg])=>lines.push('BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+icsText(msg),'TRIGGER:'+(mm?'-PT'+mm+'M':'PT0M'),'END:VALARM'));
   lines.push('END:VEVENT','END:VCALENDAR'); return lines.join('\r\n'); }
 function remindMe(o){
@@ -1165,7 +1173,8 @@ const alertTimers=[];
 function inAppAlerts(o){
   if(!('Notification' in window)) return;
   const go=()=>{ const readyMins=Math.round((o.leave-o.ready)/60000), list=[];
-    if(readyMins>30) list.push([o.ready,'Time to start getting ready','Leave for '+o.name+' at '+clock(o.leave)]);
+    if(readyMins>30) list.push([o.ready,o.readyLo&&o.readyLo>o.ready?'Good time to start getting ready':'Time to start getting ready','Leave for '+o.name+' at '+clock(o.leave)]);
+    if(o.readyLo&&o.readyLo>o.ready&&(o.leave-o.readyLo)>30*60000) list.push([o.readyLo,'Start getting ready now','Leave for '+o.name+' at '+clock(o.leave)]);
     list.push([new Date(o.leave-30*60000),'Leave in 30 minutes','Heading to '+o.name]); list.push([o.leave,'Time to leave','Heading to '+o.name+'. No rush, you planned for this.']);
     list.forEach(([at,title,body])=>{ const ms=at-Date.now(); if(ms<0||ms>24*3600000) return;
       alertTimers.push(setTimeout(()=>{ navigator.serviceWorker&&navigator.serviceWorker.ready ? navigator.serviceWorker.ready.then(r=>r.showNotification(title,{ body, icon:'./icon-192.png', tag:'arriving-'+title })).catch(()=>{ try{ new Notification(title,{ body }); }catch(e){} }) : (()=>{ try{ new Notification(title,{ body }); }catch(e){} })(); }, ms)); }); };
@@ -1525,13 +1534,13 @@ function afterPlaceChange(){ renderGo(); renderPlaces(); if(R.routes.length&&$('
    =========================================================================== */
 function fmtTime(hm){ const [h,m]=hm.split(':').map(Number), d=new Date(); d.setHours(h,m,0,0); return clock(d); }
 function tripTimes(t){ const arrive=new Date(t.date+'T'+t.time+':00'), leave=new Date(arrive-(t.duration+S.buffer*60)*1000);
-  return { arrive, leave, ready:new Date(leave-glamMins(t.glam||S.glam||1)*60000) }; }
+  const lv=t.glam||S.glam||1; return { arrive, leave, level:lv, ready:new Date(leave-glamRange(lv)[1]*60000), readyLo:new Date(leave-glamRange(lv)[0]*60000) }; }
 function upcoming(){ return S.trips.filter(t=>t.status!=='done').sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)); }
 function renderLater(){ const list=upcoming(), done=S.trips.filter(t=>t.status==='done');
   const card=t=>{ const tt=tripTimes(t); return `<div class="card">
     <div class="row between"><div class="row" style="gap:12px"><span style="font-size:26px">${esc(t.emoji||'📍')}</span><div><strong>${esc(t.name)}</strong><div class="hint">${dayLabel(t.date)} · arrive ${esc(fmtTime(t.time))}</div></div></div>
     <span class="pill plain">${t.status==='done'?'done':'not started'}</span></div>
-    ${t.status!=='done'?`<div class="timeline" style="margin-top:12px"><div class="tl"><div class="nd"></div><b>${clock(tt.ready)}</b><span>Get ready</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.leave)}</b><span>Leave</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.arrive)}</b><span>Arrive</span></div></div>`:''}
+    ${t.status!=='done'?`<div class="timeline" style="margin-top:12px"><div class="tl"><div class="nd"></div><b>${readyLabel(tt.leave,tt.level)}</b><span>Get ready</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.leave)}</b><span>Leave</span></div><div class="tl"><div class="nd"></div><b>${clock(tt.arrive)}</b><span>Arrive</span></div></div>`:''}
     ${t.notes?`<div class="notes-box" style="margin-top:10px">${esc(t.notes)}</div>`:''}
     ${t.status!=='done'?`<div class="hint" style="text-align:center;margin-top:6px">${GLAM[(t.glam||1)-1].em} ${GLAM[(t.glam||1)-1].label}</div>`:''}
     <div class="row wrapline" style="margin-top:10px">${t.status!=='done'?`<button class="btn-primary" data-action="trip-start" data-id="${esc(t.id)}">Go now</button><button class="btn-sm" data-action="trip-remind" data-id="${esc(t.id)}">🔔 Remind me</button><button class="btn-sm" data-action="trip-done" data-id="${esc(t.id)}">Mark done</button>`:''}
@@ -1579,8 +1588,9 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sPitch">Voice pitch</label><select id="sPitch">${opt(0.8,S.pitch,'Lower')}${opt(1,S.pitch,'Normal')}${opt(1.2,S.pitch,'Higher')}</select></div>
     <div class="field"><label for="sReassure">Check-ins on long stretches</label><select id="sReassure">${opt('extra',S.reassure,'Extra: every 3 minutes')}${opt('normal',S.reassure,'Normal: every 6 minutes')}${opt('quiet',S.reassure,'Quiet: turns only')}</select></div>
     <div class="field"><label for="sEarly">First heads-up for each turn</label><select id="sEarly">${opt(3219,S.early,'2 miles before')}${opt(1609,S.early,'1 mile before')}${opt(805,S.early,'Half a mile before')}</select></div>
-    <div class="field"><label>Getting-ready time (minutes)</label><div class="row">
-      ${GLAM.map((g,i)=>`<div style="flex:1"><div class="hint">${g.em} ${g.label}</div><input type="number" id="sGlam${i+1}" min="0" max="300" inputmode="numeric" value="${glamMins(i+1)}" style="width:100%;min-height:46px;border:1px solid var(--border);border-radius:10px;padding:8px;font:inherit;background:var(--surface);color:var(--text)"></div>`).join('')}</div></div>
+    <div class="field"><label>Getting-ready time (minutes, shortest to longest)</label>
+      ${GLAM.map((g,i)=>{ const [lo,hi]=glamRange(i+1); const st='width:80px;min-height:44px;border:1px solid var(--border);border-radius:10px;padding:6px 8px;font:inherit;background:var(--surface);color:var(--text)';
+        return `<div class="row" style="margin:6px 0"><span style="flex:1">${g.em} ${g.label}</span><input type="number" id="sGlamLo${i+1}" min="0" max="300" inputmode="numeric" value="${lo}" style="${st}"><span class="hint">to</span><input type="number" id="sGlamHi${i+1}" min="0" max="300" inputmode="numeric" value="${hi}" style="${st}"></div>`; }).join('')}</div>
     <div class="field"><label for="sBuffer">Extra cushion on travel time (minutes)</label><input type="number" id="sBuffer" min="0" max="120" inputmode="numeric" value="${esc(S.buffer)}"></div>
     <div class="modal-actions"><button class="btn-ghost" data-action="close-modal">Cancel</button><button class="btn-primary" data-action="save-settings">Save</button></div>`); }
 
@@ -1605,7 +1615,7 @@ document.addEventListener('click', e=>{
   else if(a==='hear-voice') sampleVoice();
   else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
-    S.glamMins=[1,2,3].map(i=>Math.max(0,+$('sGlam'+i).value||0)); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
+    S.glamRange=[1,2,3].map(i=>{ const lo=Math.max(0,+$('sGlamLo'+i).value||0), hi=Math.max(lo,+$('sGlamHi'+i).value||lo); return [lo,hi]; }); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
   else if(a==='pick-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,false); }
   else if(a==='go-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,true); }
