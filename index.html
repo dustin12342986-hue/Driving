@@ -621,12 +621,20 @@ async function spSpeak(text,voice,rate,my,key){
   if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
   await play(); }
 async function spLoadVoices(key){
-  const r=await fetch(SP+'/voices',{ headers:{ 'Authorization':'Bearer '+key } });
-  if(!r.ok) throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':'Could not load Speechify voices.');
-  let j=await r.json(); const arr=Array.isArray(j)?j:(j.voices||j.data||[]);
-  const isEn=v=>{ const loc=String(v.locale||v.language||''); if(loc) return /^en/i.test(loc); return /"en[-_]/i.test(JSON.stringify(v.models||v.languages||'en-US')); };
-  return arr.filter(isEn).map(v=>({ id:v.id||v.voice_id, name:v.display_name||v.name||v.id, gender:v.gender||'', locale:v.locale||'', tags:Array.isArray(v.tags)?v.tags.join(', '):'' }))
-    .filter(v=>v.id).sort((a,b)=>a.name.localeCompare(b.name)); }
+  /* the voice list comes in pages (next_cursor / has_more): read them all */
+  let all=[], cursor=null;
+  for(let page=0; page<15; page++){
+    const r=await fetch(SP+'/voices?limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):''),{ headers:{ 'Authorization':'Bearer '+key } });
+    if(!r.ok){ if(page>0) break; throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':'Could not load Speechify voices.'); }
+    const j=await r.json(); const arr=Array.isArray(j)?j:(j.voices||j.data||[]);
+    all=all.concat(arr); cursor=j.next_cursor||null;
+    if(Array.isArray(j)||!j.has_more||!cursor) break; }
+  const locs=v=>[v.locale].concat(...(v.models||[]).map(m=>(m.languages||[]).map(l=>l.locale))).filter(Boolean).map(String);
+  const seen={};
+  return all.map(v=>{ const L=locs(v), en=L.find(l=>/^en/i.test(l));
+      return { id:v.id||v.voice_id, name:v.display_name||v.name||v.id, gender:v.gender&&v.gender!=='not_specified'?v.gender:'', locale:en||L[0]||'', en:!!en||!L.length, mine:v.type&&v.type!=='shared' }; })
+    .filter(v=>v.id&&!seen[v.id]&&(seen[v.id]=1))
+    .sort((a,b)=>(b.mine-a.mine)||(b.en-a.en)||a.name.localeCompare(b.name)); }
 
 /* ===========================================================================
    5. TURN WORDS + ICONS (openrouteservice instruction types 0-13)
@@ -1437,8 +1445,9 @@ document.addEventListener('click', e=>{
   else if(a==='sp-load'){ const key=$('sSpKey').value.trim(), n=$('spNote'); if(!key){ n.textContent='Paste your Speechify key first.'; return; }
     n.textContent='Loading voices...';
     spLoadVoices(key).then(vs=>{ const sel=$('sSpVoice'), cur=sel.value||S.spVoice;
-      sel.innerHTML=vs.map(v=>`<option value="${esc(v.id)}"${v.id===cur?' selected':''}>${esc(v.name)}${v.gender?' · '+esc(v.gender):''}${v.locale?' · '+esc(v.locale):''}</option>`).join('')||'<option value="">No English voices found</option>';
-      n.textContent=vs.length+' English voices. Pick one and tap Hear it.'; }).catch(e=>{ n.textContent=e.message; }); }
+      const en=vs.filter(v=>v.en), other=vs.filter(v=>!v.en), o=v=>`<option value="${esc(v.id)}"${v.id===cur?' selected':''}>${esc(v.name)}${v.gender?' · '+esc(v.gender):''}${v.locale?' · '+esc(v.locale):''}</option>`;
+      sel.innerHTML=(en.length?`<optgroup label="English">${en.map(o).join('')}</optgroup>`:'')+(other.length?`<optgroup label="Other languages">${other.map(o).join('')}</optgroup>`:'')||'<option value="">No voices found</option>';
+      n.textContent=en.length+' English voices'+(other.length?' and '+other.length+' others':'')+'. Pick one and tap Hear it.'; }).catch(e=>{ n.textContent=e.message; }); }
   else if(a==='hear-voice') sampleVoice();
   else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
