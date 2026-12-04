@@ -1154,7 +1154,7 @@ const REASSURE={ quiet:0, normal:6*60000, extra:3*60000 };
 async function startGuide(sim){
   unlockAudio();
   const r=R.routes[R.sel];
-  G={ start:Date.now(), lastTip:0, toldTour:{}, tourStops:null, tipsUsed:{}, r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
+  G={ start:Date.now(), lastTip:0, toldTour:{}, townAt:{}, tourStops:null, tipsUsed:{}, r, cum:prep(r), idx:0, along:0, sim, simSpeed:3, next:-1, done:{}, off:0, lastReroute:0, arrived:false, watch:null, timer:null, lastSpoke:Date.now(), paused:false, detour:null, speed:0 };
   follow=true; $('recenter').classList.remove('on'); setTipBtn(); setTourBtn();
   if(S.tour) loadTour(r).then(st=>{ if(G&&G.r===r) G.tourStops=st; }).catch(()=>{}); $('arriveBox').innerHTML=''; $('muteBtn').textContent=S.voice?'Voice on':'Voice off';
   $('dMode').innerHTML = sim ? `<span class="modechip">Practice drive · <button data-action="speed" id="speedBtn" style="all:unset;cursor:pointer;text-decoration:underline">speed 3x</button></span>` : '';
@@ -1249,6 +1249,29 @@ function factChunks(t){ t=String(t||'').replace(/\s*\([^()]*\)/g,'').replace(/\s
   const parts=(t.match(/[^.!?]+[.!?]+(\s|$)/g)||[t]).map(x=>x.trim()).filter(Boolean), out=[]; let cur='';
   for(const p of parts){ if(cur&&(cur+' '+p).length>240){ out.push(cur); cur=p; } else cur=cur?cur+' '+p:p; }
   if(cur) out.push(cur); return out.filter(c=>c.length>40).slice(0,6); }
+/* Pick the interesting parts of a city article: the opening, then history,
+   landmarks, culture, parks, sports, festivals and notable people. Skips
+   demographics, government, schools and census numbers. */
+function cityFacts(text,town){
+  const parts=String(text).split(/\n(?===+ )/); const want=[], intro=[];
+  const good=/history|landmark|attraction|points? of interest|culture|arts|recreation|parks?|sports|festival|events|notable|tourism|economy|historic|museum|music|film|media|in popular culture|geography/i;
+  const bad=/demograph|government|politic|education|schools?|transport|infrastructure|climate|references|see also|notes|external links|further reading|sister cities|population|census|crime|healthcare|utilities/i;
+  parts.forEach((sec,i)=>{ const m=sec.match(/^(=+)\s*(.+?)\s*=+\s*\n?/); const head=m?m[2]:'';
+    const body=m?sec.slice(m[0].length):sec;
+    if(i===0){ intro.push(body); return; }
+    if(bad.test(head)||!good.test(head)) return; want.push({ head, body }); });
+  const statLike=s=>/(census|population was|median|household|per capita|percent|%|\bsq\b|square mile|density|racial|demographic|zip code|area code)/i.test(s)||(s.match(/\d/g)||[]).length>12;
+  const clean=t=>String(t).replace(/\s*\([^()]*\)/g,'').replace(/\s*\[[^\]]*\]/g,'').replace(/=+[^=\n]+=+/g,' ').replace(/\s+/g,' ').trim();
+  const sents=t=>(clean(t).match(/[^.!?]+[.!?]+(\s|$)/g)||[]).map(x=>x.trim()).filter(x=>x.length>30&&x.length<300&&!statLike(x));
+  const chunk=(arr,max)=>{ const out=[]; let cur=''; for(const x of arr){ if(cur&&(cur+' '+x).length>260){ out.push(cur); cur=x; } else cur=cur?cur+' '+x:x; } if(cur) out.push(cur); return out.slice(0,max); };
+  const lead={ history:'A bit of history. ', notable:'Here is a fun one. ', culture:'Something locals know. ' };
+  const out=chunk(sents(intro.join(' ')),2);
+  want.forEach(w=>{ const k=/history|historic/i.test(w.head)?'history':/notable|popular culture|film|music/i.test(w.head)?'notable':'culture';
+    chunk(sents(w.body),3).forEach(c=>out.push(lead[k]+c)); });
+  /* keep the opening first, then mix sections so trips vary */
+  const head=out.slice(0,1), rest=out.slice(1);
+  for(let i=rest.length-1;i>0;i--){ const j=(i*7+town.length)%(i+1); [rest[i],rest[j]]=[rest[j],rest[i]]; }
+  return head.concat(rest).slice(0,14); }
 function routeAlong(r,cum,lat,lng){ let best={ d:1e12, i:0 }; const k=r.coords;
   for(let i=0;i<k.length-1;i+=1){ const q=project([lat,lng],k[i],k[i+1]); if(q.d<best.d) best={ d:q.d, i, t:q.t }; }
   const a=k[best.i], b=k[Math.min(k.length-1,best.i+1)], kx=Math.cos(lat*Math.PI/180);
@@ -1269,21 +1292,23 @@ function loadTour(r){
       (await Promise.all(batch)).forEach(j=>((j&&j.query&&j.query.geosearch)||[]).forEach(g=>{ if(seen[g.pageid]) return; seen[g.pageid]=1;
         const ra=routeAlong(r,cum,g.lat,g.lon); if(ra.d>700) return; found.push({ id:g.pageid, title:g.title, lat:g.lat, lng:g.lon, along:ra.along, side:ra.side, d:ra.d }); }));
     }
-    /* towns you pass through: name from Photon, story from Wikipedia */
-    const towns=[], townSeen={};
+    /* towns you pass through: name from Photon, stories from the town's Wikipedia
+       article (history, landmarks, culture, notable people), census numbers skipped */
+    const towns=[], townIx={};
     for(let i=0;i<pts.length;i+=2){ const p=pts[i];
       const j=await fetchJSON(`${PHOTON}/reverse?lat=${p[0]}&lon=${p[1]}&limit=1`,6000);
       const pr=j&&j.features&&j.features[0]&&j.features[0].properties; const town=pr&&(pr.city||pr.town||pr.village);
-      if(!town||townSeen[town]) continue; townSeen[town]=1;
-      const along=routeAlong(r,cum,p[0],p[1]).along;
-      towns.push({ town, state:pr.state||'', along }); }
+      if(!town) continue; const along=routeAlong(r,cum,p[0],p[1]).along;
+      if(townIx[town]!=null){ towns[townIx[town]].end=along; continue; }
+      townIx[town]=towns.length; towns.push({ town, state:pr.state||'', along, end:along }); }
     for(const t of towns.slice(0,8)){
-      const title=encodeURIComponent((t.town+(t.state?', '+t.state:'')).replace(/ /g,'_'));
-      const j=await fetchJSON(`https://en.wikipedia.org/api/rest_v1/page/summary/${title}`,8000);
-      if(!j||!j.extract||j.type==='disambiguation') continue;
-      const chunks=factChunks(j.extract); if(!chunks.length) continue;
-      found.push({ id:'town:'+t.town, title:t.town, town:true, lat:0, lng:0, along:Math.max(0,t.along-300), side:'', d:0, chunks, fact:chunks[0],
-        url:(j.content_urls&&j.content_urls.mobile&&j.content_urls.mobile.page)||('https://en.wikipedia.org/wiki/'+title) }); }
+      const name=(t.town+(t.state?', '+t.state:''));
+      const j=await fetchJSON(`${WIKI}?action=query&prop=extracts&explaintext=1&exsectionformat=wiki&redirects=1&titles=${encodeURIComponent(name)}&format=json&origin=*`,10000);
+      const pg=j&&j.query&&j.query.pages&&Object.values(j.query.pages)[0];
+      if(!pg||!pg.extract||pg.missing!=null||/may refer to/i.test(pg.extract.slice(0,300))) continue;
+      const chunks=cityFacts(pg.extract, t.town); if(!chunks.length) continue;
+      found.push({ id:'town:'+t.town, title:t.town, town:true, lat:0, lng:0, along:Math.max(0,t.along-300), end:t.end+1500, side:'', d:0, chunks, fact:chunks[0],
+        url:'https://en.wikipedia.org/wiki/'+encodeURIComponent(pg.title.replace(/ /g,'_')) }); }
     if(!found.length) return [];
     for(let i=0;i<found.length;i+=20){
       const ids=found.slice(i,i+20).filter(f=>!f.town).map(f=>f.id).join('|'); if(!ids) continue;
@@ -1315,16 +1340,18 @@ function tourTick(loc,to,s){
   if(now-(G.lastTour||0)<(G.sim?15000:90000)) return;
   const heard=S.heard||{}, n=x=>(heard[x.id]||0);
   /* a town as you enter it, or a place within about half a mile ahead (or just passed) */
-  const cand=G.tourStops.filter(x=>!G.toldTour[x.id]&&x.along>loc.along-(x.town?2500:400)&&x.along<loc.along+(x.town?600:900));
+  const cand=G.tourStops.filter(x=> x.town
+    ? (G.toldTour[x.id]||0)<3&&loc.along>x.along-600&&loc.along<(x.end||x.along+2500)&&(!G.toldTour[x.id]||now-(G.townAt[x.id]||0)>(G.sim?20000:180000))
+    : !G.toldTour[x.id]&&x.along>loc.along-400&&x.along<loc.along+900);
   if(!cand.length) return;
   /* places you have heard least go first; ties are random, so trips differ */
   const low=Math.min(...cand.map(n)), pool=cand.filter(x=>n(x)===low), f=pool[Math.floor(Math.random()*pool.length)];
   const piece=f.chunks[n(f)%f.chunks.length];
-  const again=n(f)>=1&&f.chunks.length>1;
-  const lead = f.town ? (again?'Back in '+f.title+'. ':(f.along<loc.along-200?'You are in ':'Coming into ')+f.title+'. ')
+  const again=n(f)>=1&&f.chunks.length>1, inTown=f.town&&G.toldTour[f.id];
+  const lead = f.town ? (inTown?'More about '+f.title+'. ':again?'Back in '+f.title+'. ':(f.along<loc.along-200?'You are in ':'Coming into ')+f.title+'. ')
     : (f.along<loc.along ? 'Just passed, on your '+f.side+': ' : 'Coming up on your '+f.side+': ')+(again?'more about ':'')+f.title+'. ';
   if(!say(lead+piece,'tour')) return;
-  G.toldTour[f.id]=1; G.lastTour=now;
+  G.toldTour[f.id]=(G.toldTour[f.id]||0)+1; G.lastTour=now; if(f.town) G.townAt[f.id]=now;
   heard[f.id]=n(f)+1; const ks=Object.keys(heard); if(ks.length>600) delete heard[ks[0]]; S.heard=heard; save();
 }
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
