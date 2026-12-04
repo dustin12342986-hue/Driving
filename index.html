@@ -407,7 +407,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -527,15 +527,18 @@ function fillVoiceSelect(){ const sel=$('sVoiceName'); if(!sel) return; const v=
   sel.innerHTML='<option value="">Automatic</option>'+v.map(x=>`<option value="${esc(x.name)}"${x.name===S.voiceName?' selected':''}>${esc(voiceLabel(x))}</option>`).join('');
   const n=$('voiceCount'); if(n) n.textContent = v.length ? v.length+' English voice'+(v.length===1?'':'s')+' on this device.' : 'Loading voices...'; }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged=pickVoice; }
-function sampleVoice(){ if(!('speechSynthesis' in window)) return; unlockAudio(); speechSynthesis.cancel();
+async function sampleVoice(){ unlockAudio(); stopSpeech();
   const name=$('sVoiceName').value, v=englishVoices().find(x=>x.name===name)||voicePick;
   const sid=$('sStyle').value, st=curStyle(sid), sl=st.lang;
   const vv = $('sVoiceName').value ? v : ((sl&&englishVoices().find(x=>sl.test(x.lang)))||v);
   const base='Next: in half a mile, turn left onto Main Street. The turn is on your left.'; let txt=base;
   for(let i=0;i<8&&txt===base;i++) txt=styleText(base,'next',sid);
-  const u=new SpeechSynthesisUtterance(txt);
-  u.rate=Math.max(0.5,+$('sRate').value+(st.rate||0)); u.pitch=Math.max(0.5,+$('sPitch').value+(st.pitch||0)); if(vv) u.voice=vv;
-  const go=()=>speechSynthesis.speak(u); if($('sChime').value==='1'&&audioCtx){ chime(); setTimeout(go,380); } else go(); }
+  const rate=Math.max(0.5,+$('sRate').value+(st.rate||0)), pitch=Math.max(0.5,+$('sPitch').value+(st.pitch||0));
+  if($('sProvider').value==='speechify'){ const key=$('sSpKey').value.trim(), vid=$('sSpVoice').value;
+    if(!key||!vid){ toast('Add your Speechify key and pick a voice first'); return; }
+    const n=$('spNote'); n.textContent='Playing...';
+    try { await spSpeak(txt,vid,rate,undefined,key); n.textContent=''; } catch(e){ n.textContent=e.message; } return; }
+  deviceSpeak(txt,vv,rate,pitch,$('sChime').value==='1'); }
 function unlockAudio(){ try { audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)(); if (audioCtx.state==='suspended') audioCtx.resume(); } catch (e) {} }
 function chime(){ if(!audioCtx) return; const t=audioCtx.currentTime;
   [[587.3,0],[880,0.16]].forEach(([f,o])=>{ const os=audioCtx.createOscillator(), g=audioCtx.createGain(); os.type='sine'; os.frequency.value=f;
@@ -584,10 +587,46 @@ function styleText(text,kind,id){
   if(pre&&/,\s$/.test(pre)) t=lc(t);
   return pre+t+post; }
 function say(text,kind){ text=styleText(text,kind); lastSaid=text; $('dSaid').textContent=text; if (G) G.lastSpoke=Date.now();
-  if (!S.voice || !('speechSynthesis' in window)) return;
-  speechSynthesis.cancel();
-  const st=curStyle(); const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=Math.max(0.5,+S.rate+(st.rate||0)); u.pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0)); if(voicePick) u.voice=voicePick; speechSynthesis.speak(u); };
-  if (S.chime && audioCtx) { chime(); setTimeout(go, 380); } else go(); }
+  if (!S.voice) return;
+  const st=curStyle(), rate=Math.max(0.5,+S.rate+(st.rate||0)), pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0));
+  stopSpeech();
+  if (S.ttsProvider==='speechify' && S.spKey && S.spVoice) {
+    const my=++spToken;
+    spSpeak(text,S.spVoice,rate,my).catch(()=>{ if(my===spToken) deviceSpeak(text,voicePick,rate,pitch,true); });
+    return; }
+  deviceSpeak(text,voicePick,rate,pitch,true); }
+/* Phone voices: Android ignores the chosen voice unless the language is set too. */
+function deviceSpeak(text,voice,rate,pitch,withChime){ if(!('speechSynthesis' in window)) return;
+  const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=rate; u.pitch=pitch; if(voice){ u.voice=voice; u.lang=String(voice.lang).replace('_','-'); } else u.lang='en-US'; speechSynthesis.speak(u); };
+  if (withChime && S.chime && audioCtx) { chime(); setTimeout(go, 380); } else go(); }
+/* Speechify voices (natural, uses your own Speechify API key). Repeated phrases are cached. */
+const SP='https://api.speechify.ai/v1';
+let spToken=0, spAudio=null; const spCache=new Map();
+function stopSpeech(){ try { speechSynthesis.cancel(); } catch(e){} if(spAudio){ try { spAudio.pause(); } catch(e){} } }
+function isSpeaking(){ try { if(speechSynthesis.speaking) return true; } catch(e){} return !!(spAudio&&!spAudio.paused&&!spAudio.ended); }
+const xmlEsc=t=>String(t).replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
+async function spAudioFor(text,voice,rate,key){
+  const ck=voice+'|'+rate.toFixed(2)+'|'+text; if(spCache.has(ck)) return spCache.get(ck);
+  const pct=Math.round((rate-1)*100);
+  const req=async input=>{ const r=await fetch(SP+'/audio/speech',{ method:'POST', headers:{ 'Authorization':'Bearer '+(key||S.spKey), 'Content-Type':'application/json' },
+    body:JSON.stringify({ input, voice_id:voice, audio_format:'mp3', model:'simba-3.5' }) });
+    if(!r.ok) throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':r.status===402||r.status===429?'Speechify limit reached for now.':'Speechify did not answer.');
+    const j=await r.json(); if(!j.audio_data) throw new Error('No audio from Speechify.'); return 'data:audio/'+(j.audio_format==='wav'?'wav':'mpeg')+';base64,'+j.audio_data; };
+  let url; try { url=await req(Math.abs(pct)>=3?`<speak><prosody rate="${pct>0?'+':''}${pct}%">${xmlEsc(text)}</prosody></speak>`:text); }
+  catch(e){ if(/key|limit/.test(e.message)) throw e; url=await req(text); }
+  spCache.set(ck,url); if(spCache.size>150) spCache.delete(spCache.keys().next().value); return url; }
+async function spSpeak(text,voice,rate,my,key){
+  const url=await spAudioFor(text,voice,rate,key); if(my!==undefined&&my!==spToken) return;
+  spAudio=spAudio||new Audio(); const play=()=>{ spAudio.src=url; return spAudio.play(); };
+  if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
+  await play(); }
+async function spLoadVoices(key){
+  const r=await fetch(SP+'/voices',{ headers:{ 'Authorization':'Bearer '+key } });
+  if(!r.ok) throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':'Could not load Speechify voices.');
+  let j=await r.json(); const arr=Array.isArray(j)?j:(j.voices||j.data||[]);
+  const isEn=v=>{ const loc=String(v.locale||v.language||''); if(loc) return /^en/i.test(loc); return /"en[-_]/i.test(JSON.stringify(v.models||v.languages||'en-US')); };
+  return arr.filter(isEn).map(v=>({ id:v.id||v.voice_id, name:v.display_name||v.name||v.id, gender:v.gender||'', locale:v.locale||'', tags:Array.isArray(v.tags)?v.tags.join(', '):'' }))
+    .filter(v=>v.id).sort((a,b)=>a.name.localeCompare(b.name)); }
 
 /* ===========================================================================
    5. TURN WORDS + ICONS (openrouteservice instruction types 0-13)
@@ -1204,7 +1243,7 @@ function tourTick(loc,to,s){
   if(!S.tour||!G||G.paused||!G.tourStops||G.arrived) return;
   if(s&&s.type!==10&&to<1200) return;
   if(Date.now()-G.lastSpoke<25000||Date.now()-(G.lastTour||0)<(G.sim?20000:150000)) return;
-  try { if(speechSynthesis.speaking) return; } catch(e){}
+  if(isSpeaking()) return;
   if(loc.along<(G.lastTourAlong||-1e9)+1200) return;
   /* places you have heard least go first; ties are random, so trips differ */
   const heard=S.heard||{}, cand=G.tourStops.filter(x=>!G.toldTour[x.id]&&x.along>loc.along+80&&x.along<loc.along+900);
@@ -1241,7 +1280,7 @@ function arrive(){ G.arrived=true; const pl=placeFor(R.to);
 function stopTimers(){ if(!G) return; clearInterval(G.timer); if(G.watch!=null) navigator.geolocation.clearWatch(G.watch);
   try{ wakeLock&&wakeLock.release(); }catch(e){} wakeLock=null; }
 function endGuide(){ stopTimers(); const det=G&&G.detour; G=null; closeCalm();
-  if('speechSynthesis' in window) speechSynthesis.cancel();
+  stopSpeech();
   if (det) R.to=det;
   document.body.classList.remove('driving'); $('endBtn').textContent='End';
   if (meMarker) { meMarker.remove(); meMarker=null; }
@@ -1253,7 +1292,7 @@ function endGuide(){ stopTimers(); const det=G&&G.detour; G=null; closeCalm();
    13. NEED A BREAK — calm screen, breathing, quiet places to stop
    =========================================================================== */
 let breathT=null;
-function openCalm(){ if(!G) return; G.paused=true; if('speechSynthesis' in window) speechSynthesis.cancel();
+function openCalm(){ if(!G) return; G.paused=true; stopSpeech();
   const home=S.places.find(p=>/^home$/i.test(p.name)||p.emoji==='🏠');
   $('calmRoot').innerHTML=`<div class="calm"><div class="calm-in">
     <h2>You're okay.</h2><div class="muted">Pull over when it's safe. Directions are paused. There's no rush.</div>
@@ -1344,7 +1383,16 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sStyle">Voice style</label>
       <select id="sStyle">${Object.entries(STYLES).map(([k,v])=>`<option value="${k}"${k===(S.style||'calm')?' selected':''}>${v.em} ${esc(v.label)}</option>`).join('')}</select>
       <div class="hint" id="styleDesc" style="margin-top:4px">${esc(curStyle().desc)}</div></div>
-    <div class="field"><label for="sVoiceName">Voice</label>
+    <div class="field"><label for="sProvider">Voice source</label>
+      <select id="sProvider">${opt('device',S.ttsProvider||'device','This phone (free)')}${opt('speechify',S.ttsProvider||'device','Speechify (natural voices, your API key)')}</select></div>
+    <div id="spBox" style="${(S.ttsProvider==='speechify')?'':'display:none'}">
+      <div class="field"><label for="sSpKey">Speechify API key</label><input type="password" id="sSpKey" autocomplete="off" placeholder="Paste your Speechify key" value="${esc(S.spKey||'')}">
+        <div class="hint" style="margin-top:4px">Stays on this device. Get one at <a href="https://platform.speechify.ai" target="_blank" rel="noopener">platform.speechify.ai</a> under API Keys. New accounts include free characters; a drive uses a few thousand.</div></div>
+      <div class="field"><label for="sSpVoice">Speechify voice</label>
+        <div class="row"><select id="sSpVoice" style="flex:1">${S.spVoice?`<option value="${esc(S.spVoice)}">${esc(S.spVoiceName||S.spVoice)}</option>`:'<option value="">Tap Load voices</option>'}</select><button type="button" class="btn-sm" data-action="sp-load">Load voices</button><button type="button" class="btn-sm" data-action="hear-voice">▶ Hear it</button></div>
+        <div class="hint" id="spNote" style="margin-top:4px"></div></div>
+    </div>
+    <div class="field" id="devVoiceBox" style="${(S.ttsProvider==='speechify')?'display:none':''}"><label for="sVoiceName">Phone voice</label>
       <div class="row"><select id="sVoiceName" style="flex:1"><option value="">Automatic</option></select><button type="button" class="btn-sm" data-action="hear-voice">▶ Hear it</button></div>
       <div class="hint" id="voiceCount" style="margin-top:4px"></div></div>
     <div class="field"><label for="sRate">Voice speed</label><select id="sRate">${opt(0.8,S.rate,'Slower')}${opt(0.9,S.rate,'Relaxed')}${opt(1,S.rate,'Normal')}</select></div>
@@ -1365,10 +1413,16 @@ document.addEventListener('click', e=>{
   if(a==='close-modal') closeModal();
   else if(a==='open-theme') openThemeModal();
   else if(a==='set-theme'){ S.theme=b.dataset.id; save(); applyTheme(); openThemeModal(); }
-  else if(a==='open-settings'){ openSettings(); fillVoiceSelect(); const ss=$('sStyle'); if(ss) ss.onchange=()=>{ $('styleDesc').textContent=curStyle(ss.value).desc; }; }
+  else if(a==='open-settings'){ openSettings(); fillVoiceSelect(); const ss=$('sStyle'); if(ss) ss.onchange=()=>{ $('styleDesc').textContent=curStyle(ss.value).desc; };
+    const pv=$('sProvider'); if(pv) pv.onchange=()=>{ const sp=pv.value==='speechify'; $('spBox').style.display=sp?'':'none'; $('devVoiceBox').style.display=sp?'none':''; }; }
+  else if(a==='sp-load'){ const key=$('sSpKey').value.trim(), n=$('spNote'); if(!key){ n.textContent='Paste your Speechify key first.'; return; }
+    n.textContent='Loading voices...';
+    spLoadVoices(key).then(vs=>{ const sel=$('sSpVoice'), cur=sel.value||S.spVoice;
+      sel.innerHTML=vs.map(v=>`<option value="${esc(v.id)}"${v.id===cur?' selected':''}>${esc(v.name)}${v.gender?' · '+esc(v.gender):''}${v.locale?' · '+esc(v.locale):''}</option>`).join('')||'<option value="">No English voices found</option>';
+      n.textContent=vs.length+' English voices. Pick one and tap Hear it.'; }).catch(e=>{ n.textContent=e.message; }); }
   else if(a==='hear-voice') sampleVoice();
   else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
-    S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
+    S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.ready=Math.max(0,+$('sReady').value||0); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
   else if(a==='pick-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,false); }
@@ -1378,7 +1432,7 @@ document.addEventListener('click', e=>{
   else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
   else if(a==='cat'){ bindSearch.to(b.dataset.q); }
   else if(a==='back-go') show('p-go');
-  else if(a==='back-routes'){ if('speechSynthesis' in window) speechSynthesis.cancel(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
+  else if(a==='back-routes'){ stopSpeech(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
   else if(a==='sel-route'){ R.sel=+b.dataset.i; R.picked=true; showRoutes(false); }
   else if(a==='rehearse') rehearse();
   else if(a==='goto-step') goStep(+b.dataset.i);
@@ -1387,7 +1441,7 @@ document.addEventListener('click', e=>{
   else if(a==='practice') startGuide(true);
   else if(a==='start') startGuide(false);
   else if(a==='repeat'){ if(lastSaid) say(lastSaid,'raw'); }
-  else if(a==='mute'){ S.voice=!S.voice; save(); b.textContent=S.voice?'Voice on':'Voice off'; if(!S.voice&&'speechSynthesis' in window) speechSynthesis.cancel(); }
+  else if(a==='mute'){ S.voice=!S.voice; save(); b.textContent=S.voice?'Voice on':'Voice off'; if(!S.voice) stopSpeech(); }
   else if(a==='speed'&&G){ G.simSpeed=G.simSpeed===1?3:G.simSpeed===3?8:1; b.textContent='speed '+G.simSpeed+'x'; }
   else if(a==='recenter'){ follow=true; $('recenter').classList.remove('on'); }
   else if(a==='end') endGuide();
