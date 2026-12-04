@@ -123,6 +123,8 @@
   /* ---- Map ---- */
   .mapcard { position: relative; height: 300px; border-radius: 18px; overflow: hidden; border: 1px solid var(--border); box-shadow: var(--shadow); margin-bottom: 12px; background: var(--surface-2); }
   #map { position: absolute; inset: 0; }
+  .locbtn { position: absolute; left: 10px; top: 10px; z-index: 2; width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow); font-size: 19px; cursor: pointer; }
+  body.driving .locbtn { display: none; }
   .maplibregl-ctrl-group { background: var(--surface) !important; border-radius: 12px !important; box-shadow: var(--shadow) !important; border: 1px solid var(--border); }
   .maplibregl-ctrl-group button { width: 40px !important; height: 40px !important; }
   html[data-theme="dark"] .maplibregl-ctrl-icon { filter: invert(1); }
@@ -135,6 +137,7 @@
   .pin { width: 34px; height: 44px; transform: translateY(-20px); }
 </style>
 <div class="mapcard" id="mapcard"><div id="map" role="application" aria-label="Map"></div>
+  <button class="locbtn" data-action="locate-me" aria-label="Show my location">📍</button>
   <div class="map-note" id="mapNote" hidden></div></div>
 
 <div class="wrap" id="wrap">
@@ -180,6 +183,17 @@
       <div class="section-title" style="margin-top:0">One setup step</div>
       <div class="muted" style="font-size:15px">Search and routes need a free openrouteservice key. Get one at
         <a href="https://openrouteservice.org/plans/" target="_blank" rel="noopener">openrouteservice.org</a>, then paste it in Settings (⚙).</div>
+    </div>
+    <div class="card" id="locCard" hidden>
+      <div class="section-title" style="margin-top:0">Location is blocked for this site</div>
+      <div class="muted" style="font-size:15px">Arriving needs your location to find the closest places and to guide you. In Chrome on Android:</div>
+      <ol style="margin:8px 0 0;padding-left:20px;font-size:15px;line-height:1.6">
+        <li>Tap the icon on the left of the address bar.</li>
+        <li>Tap <b>Permissions</b>.</li>
+        <li>Turn <b>Location</b> on.</li>
+        <li>Pull down to refresh this page.</li>
+      </ol>
+      <div class="hint" style="margin-top:8px">Also check that Location is on for your phone in its quick settings.</div>
     </div>
     <div id="todayBox"></div>
     <div class="map-slot"></div>
@@ -590,9 +604,27 @@ function placeMap(slotPanel){ const slot=document.querySelector('#'+slotPanel+' 
    7. LOCATION + OPENROUTESERVICE + OVERPASS
    =========================================================================== */
 let here=null;
-function locateOnce(){ return new Promise((ok,no)=>{ if(!navigator.geolocation) return no(new Error('Location is not available on this device.'));
-  navigator.geolocation.getCurrentPosition(p=>{ here=[p.coords.latitude,p.coords.longitude]; setMe(here); ok(here); },
-    ()=>no(new Error('Location is turned off for this app. You can type a starting point instead.')), { enableHighAccuracy:true, timeout:15000, maximumAge:30000 }); }); }
+/* Location: tries precise GPS first, then a quicker rough fix, so it works
+   indoors too. Explains plainly what to change if it's blocked. */
+let locBusy=null;
+function getPos(opts){ return new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,opts)); }
+function locateOnce(){
+  if(locBusy) return locBusy;
+  locBusy=(async()=>{
+    if(!navigator.geolocation) throw new Error('This browser cannot share location.');
+    if(!window.isSecureContext) throw new Error('Location only works on the https address of the app.');
+    let p;
+    try { p=await getPos({ enableHighAccuracy:true, timeout:10000, maximumAge:30000 }); }
+    catch(e){ if(e.code===1){ locDenied(true); throw new Error('Location is blocked for this site. The steps to fix it are at the top of the Go tab.'); }
+      try { p=await getPos({ enableHighAccuracy:false, timeout:20000, maximumAge:600000 }); }
+      catch(e2){ if(e2.code===1) locDenied(true); throw new Error(e2.code===1?'Location is blocked for this site. The steps to fix it are at the top of the Go tab.':'Could not get a location fix yet. Check that Location is on for your phone, then try again.'); } }
+    here=[p.coords.latitude,p.coords.longitude]; setMe(here); locDenied(false); return here;
+  })();
+  locBusy.finally(()=>{ locBusy=null; }).catch(()=>{});
+  return locBusy; }
+function locDenied(on){ const el=$('locCard'); if(el) el.hidden=!on; }
+if(navigator.permissions&&navigator.permissions.query) navigator.permissions.query({ name:'geolocation' }).then(st=>{
+  locDenied(st.state==='denied'); st.onchange=()=>{ locDenied(st.state==='denied'); if(st.state==='granted') locateOnce().then(p=>map&&map.jumpTo({ center:ll(p), zoom:13.5 })).catch(()=>{}); }; }).catch(()=>{});
 const ORS='https://api.openrouteservice.org';
 async function geocode(q){ const f=here?`&focus.point.lat=${here[0]}&focus.point.lon=${here[1]}`:'';
   const r=await fetch(`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=5&boundary.country=US${f}`);
@@ -731,7 +763,7 @@ function bindSearch(inp,list,which){ let t, tok=0;
       const tip = !here&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
       list.innerHTML=head+all.map(row).join('')+wait+none+tip;
       list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return;
-        if(b.dataset.i==='here'){ T.from=null; inp.value=''; list.innerHTML=''; return; } pick(all[+b.dataset.i]); }; };
+        if(b.dataset.i==='here'){ T.from=null; inp.value='My current location'; list.innerHTML=''; locateOnce().then(()=>toast('Starting from where you are now')).catch(e=>status('planStatus',e.message)); return; } pick(all[+b.dataset.i]); }; };
     draw();
     nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
     if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
@@ -1015,6 +1047,7 @@ document.addEventListener('click', e=>{
   else if(a==='go-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,true); }
   else if(a==='new-place-help') toast('Search a destination on Go, then tap "Save this place"');
   else if(a==='find') find();
+  else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
   else if(a==='cat'){ if(!S.key){ status('planStatus','Add your openrouteservice key in Settings first.'); return; } bindSearch.to(b.dataset.q); }
   else if(a==='back-go') show('p-go');
   else if(a==='back-routes'){ if('speechSynthesis' in window) speechSynthesis.cancel(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
