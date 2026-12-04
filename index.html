@@ -586,7 +586,7 @@ function styleText(text,kind,id){
   let pre=pickOne(st.pre&&st.pre[kind]); const post=pickOne(st.post&&st.post[kind]);
   if(pre&&/,\s$/.test(pre)) t=lc(t);
   return pre+t+post; }
-function say(text,kind){ text=styleText(text,kind); lastSaid=text; $('dSaid').textContent=text; if (G) G.lastSpoke=Date.now();
+function say(text,kind){ text=styleText(text,kind); lastSaid=text; $('dSaid').textContent=text; if (G){ G.lastSpoke=Date.now(); G.quietUntil=Date.now()+600+text.length*75/Math.max(0.6,+S.rate||1); }
   if (!S.voice) return;
   const st=curStyle(), rate=Math.max(0.5,+S.rate+(st.rate||0)), pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0));
   stopSpeech();
@@ -1215,14 +1215,29 @@ function loadTour(r){
     for(let i=0;i<pts.length;i+=4){
       const batch=pts.slice(i,i+4).map(p=>fetchJSON(`${WIKI}?action=query&list=geosearch&gscoord=${p[0].toFixed(5)}|${p[1].toFixed(5)}&gsradius=${Math.min(10000,Math.round(step*0.75))}&gslimit=40&format=json&origin=*`));
       (await Promise.all(batch)).forEach(j=>((j&&j.query&&j.query.geosearch)||[]).forEach(g=>{ if(seen[g.pageid]) return; seen[g.pageid]=1;
-        const ra=routeAlong(r,cum,g.lat,g.lon); if(ra.d>500) return; found.push({ id:g.pageid, title:g.title, lat:g.lat, lng:g.lon, along:ra.along, side:ra.side, d:ra.d }); }));
+        const ra=routeAlong(r,cum,g.lat,g.lon); if(ra.d>700) return; found.push({ id:g.pageid, title:g.title, lat:g.lat, lng:g.lon, along:ra.along, side:ra.side, d:ra.d }); }));
     }
+    /* towns you pass through: name from Photon, story from Wikipedia */
+    const towns=[], townSeen={};
+    for(let i=0;i<pts.length;i+=2){ const p=pts[i];
+      const j=await fetchJSON(`${PHOTON}/reverse?lat=${p[0]}&lon=${p[1]}&limit=1`,6000);
+      const pr=j&&j.features&&j.features[0]&&j.features[0].properties; const town=pr&&(pr.city||pr.town||pr.village);
+      if(!town||townSeen[town]) continue; townSeen[town]=1;
+      const along=routeAlong(r,cum,p[0],p[1]).along;
+      towns.push({ town, state:pr.state||'', along }); }
+    for(const t of towns.slice(0,8)){
+      const title=encodeURIComponent((t.town+(t.state?', '+t.state:'')).replace(/ /g,'_'));
+      const j=await fetchJSON(`https://en.wikipedia.org/api/rest_v1/page/summary/${title}`,8000);
+      if(!j||!j.extract||j.type==='disambiguation') continue;
+      const chunks=factChunks(j.extract); if(!chunks.length) continue;
+      found.push({ id:'town:'+t.town, title:t.town, town:true, lat:0, lng:0, along:Math.max(0,t.along-300), side:'', d:0, chunks, fact:chunks[0],
+        url:(j.content_urls&&j.content_urls.mobile&&j.content_urls.mobile.page)||('https://en.wikipedia.org/wiki/'+title) }); }
     if(!found.length) return [];
     for(let i=0;i<found.length;i+=20){
-      const ids=found.slice(i,i+20).map(f=>f.id).join('|');
+      const ids=found.slice(i,i+20).filter(f=>!f.town).map(f=>f.id).join('|'); if(!ids) continue;
       const j=await fetchJSON(`${WIKI}?action=query&prop=extracts|description&exintro=1&explaintext=1&exlimit=20&pageids=${ids}&format=json&origin=*`);
       const pages=(j&&j.query&&j.query.pages)||{};
-      found.slice(i,i+20).forEach(f=>{ const pg=pages[f.id]; if(!pg) return; f.chunks=factChunks(pg.extract); f.fact=f.chunks[0]||''; f.desc=pg.description||''; f.url='https://en.wikipedia.org/?curid='+f.id; });
+      found.slice(i,i+20).forEach(f=>{ if(f.town) return; const pg=pages[f.id]; if(!pg) return; f.chunks=factChunks(pg.extract); f.fact=f.chunks[0]||''; f.desc=pg.description||''; f.url='https://en.wikipedia.org/?curid='+f.id; });
     }
     /* keep every real article (no stubs or lists); the drive picks which to tell */
     return found.filter(f=>f.chunks&&f.chunks.length&&f.fact.length>60&&!/^List of/i.test(f.title)).sort((a,b)=>a.along-b.along).slice(0,80);
@@ -1236,25 +1251,29 @@ async function renderTour(){
   list.innerHTML='<div class="empty">Looking up places along this route...</div>';
   const stops=await loadTour(r); if(R.routes[R.sel]!==r) return;
   const heard=S.heard||{};
-  list.innerHTML = stops.length ? `<div class="hint" style="padding:8px 0 2px">${stops.length} places. Each drive tells different ones, starting with what you have not heard yet.</div>`+stops.map(f=>`<div class="stop"><div class="mi">${(f.along/MI).toFixed(1)}<span>mi · ${f.side}</span></div>
+  list.innerHTML = stops.length ? `<div class="hint" style="padding:8px 0 2px">${stops.length} places. Each drive tells different ones, starting with what you have not heard yet.</div>`+stops.map(f=>`<div class="stop"><div class="mi">${(f.along/MI).toFixed(1)}<span>${f.town?'mi · town':'mi · '+f.side}</span></div>
     <div><b>${esc(f.title)}</b>${heard[f.id]?` <span class="hint">· heard ${heard[f.id]}x</span>`:''}<p>${esc(f.chunks[(heard[f.id]||0)%f.chunks.length])}</p><a class="hint" href="${esc(f.url)}" target="_blank" rel="noopener">Read more on Wikipedia</a></div></div>`).join('')
     : '<div class="empty">No notable places found right along this route. Try a different route on the Go tab.</div>'; }
 function tourTick(loc,to,s){
   if(!S.tour||!G||G.paused||!G.tourStops||G.arrived) return;
-  if(s&&s.type!==10&&to<1200) return;
-  if(Date.now()-G.lastSpoke<25000||Date.now()-(G.lastTour||0)<(G.sim?20000:150000)) return;
-  if(isSpeaking()) return;
-  if(loc.along<(G.lastTourAlong||-1e9)+1200) return;
-  /* places you have heard least go first; ties are random, so trips differ */
-  const heard=S.heard||{}, cand=G.tourStops.filter(x=>!G.toldTour[x.id]&&x.along>loc.along+80&&x.along<loc.along+900);
+  const now=Date.now();
+  /* directions first: stay quiet right before a turn and while anything is being said */
+  if(s&&s.type!==10&&to<450) return;
+  if(now<(G.quietUntil||0)+(G.sim?3000:8000)) return;
+  if(now-(G.lastTour||0)<(G.sim?15000:90000)) return;
+  const heard=S.heard||{}, n=x=>(heard[x.id]||0);
+  /* a town as you enter it, or a place within about half a mile ahead (or just passed) */
+  const cand=G.tourStops.filter(x=>!G.toldTour[x.id]&&x.along>loc.along-(x.town?2500:400)&&x.along<loc.along+(x.town?600:900));
   if(!cand.length) return;
-  const n=x=>(heard[x.id]||0);
+  /* places you have heard least go first; ties are random, so trips differ */
   const low=Math.min(...cand.map(n)), pool=cand.filter(x=>n(x)===low), f=pool[Math.floor(Math.random()*pool.length)];
   const piece=f.chunks[n(f)%f.chunks.length];
-  G.toldTour[f.id]=1; G.lastTour=Date.now(); G.lastTourAlong=f.along;
+  G.toldTour[f.id]=1; G.lastTour=now;
   heard[f.id]=n(f)+1; const ks=Object.keys(heard); if(ks.length>600) delete heard[ks[0]]; S.heard=heard; save();
-  const again=n(f)>1&&f.chunks.length>1 ? 'More about ' : '';
-  say('Coming up on your '+f.side+': '+again+f.title+'. '+piece,'tour'); }
+  const again=n(f)>1&&f.chunks.length>1;
+  const lead = f.town ? (again?'Back in '+f.title+'. ':(f.along<loc.along-200?'You are in ':'Coming into ')+f.title+'. ')
+    : (f.along<loc.along ? 'Just passed, on your '+f.side+': ' : 'Coming up on your '+f.side+': ')+(again?'more about ':'')+f.title+'. ';
+  say(lead+piece,'tour'); }
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
