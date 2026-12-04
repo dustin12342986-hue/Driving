@@ -586,22 +586,55 @@ function styleText(text,kind,id){
   let pre=pickOne(st.pre&&st.pre[kind]); const post=pickOne(st.post&&st.post[kind]);
   if(pre&&/,\s$/.test(pre)) t=lc(t);
   return pre+t+post; }
-function say(text,kind){ text=styleText(text,kind); lastSaid=text; $('dSaid').textContent=text; if (G){ G.lastSpoke=Date.now(); G.quietUntil=Date.now()+600+text.length*75/Math.max(0.6,+S.rate||1); }
-  if (!S.voice) return;
+/* Speech queue: nothing cuts off a sentence except a more important one.
+   2 = urgent ("Now, turn", start, reroute, arrive, say-again): plays right away.
+   1 = directions heads-ups: wait for the current sentence, but cut into a tour story.
+   0 = tour stories: only when the voice is free and nothing is waiting. */
+let spCur=null, spQ=[], playTok=0, lastDoneAt=0;
+function speechBusy(){ return !!spCur||spQ.length>0; }
+function say(text,kind){
+  text=styleText(text,kind);
+  const pr=(kind==='now'||kind==='raw'||kind==='start'||kind==='reroute'||kind==='arrive')?2:(kind==='tour'?0:1);
+  const item={ text, pr };
+  if(pr===0&&speechBusy()) return false;
+  if(spCur&&pr===1&&spCur.pr>=1){ spQ=spQ.filter(x=>x.pr!==1); spQ.push(item); sortQ(); return true; }
+  if(pr===2) spQ=spQ.filter(x=>x.resumed);
+  /* a direction cutting into a tour story: the story picks up again right after */
+  if(spCur&&spCur.pr===0&&pr>=1){ const rest=tourRemainder(spCur); if(rest){ spQ=spQ.filter(x=>!x.resumed); spQ.push({ text:'Back to the story. '+rest, pr:0, resumed:true }); } }
+  playItem(item); sortQ(); return true; }
+function sortQ(){ spQ.sort((a,b)=>b.pr-a.pr); }
+function tourRemainder(it){
+  const t=it.text.replace(/^Back to the story\. /,'');
+  let pos=it.pos;
+  if(pos==null){ /* estimate from time spoken when the phone doesn't report progress */
+    if(spAudio&&!spAudio.paused&&spAudio.duration) pos=Math.floor(t.length*spAudio.currentTime/spAudio.duration);
+    else pos=Math.floor((Date.now()-(it.startedAt||Date.now()))/(70/Math.max(0.6,+S.rate||1))); }
+  pos=Math.max(0,Math.min(t.length,pos-(it.text.length-t.length)));
+  const cut=t.lastIndexOf('. ',pos); const start=cut<0?0:cut+2;
+  const rest=t.slice(start).trim(); return rest.length>25?rest:''; }
+function playItem(item){
+  const tok=++playTok; spCur=item; item.startedAt=Date.now(); item.pos=null; stopSpeech();
+  const text=item.text; lastSaid=text; $('dSaid').textContent=text;
+  if (G){ G.lastSpoke=Date.now(); G.quietUntil=Date.now()+600+text.length*75/Math.max(0.6,+S.rate||1); }
+  let finished=false; const done=()=>{ if(finished||tok!==playTok) return; finished=true; spCur=null; lastDoneAt=Date.now(); const nx=spQ.shift(); if(nx) playItem(nx); };
+  /* safety net: some phones never report "finished" */
+  setTimeout(done, 4000+text.length*95/Math.max(0.6,+S.rate||1));
+  if (!S.voice){ setTimeout(done, 300); return; }
   const st=curStyle(), rate=Math.max(0.5,+S.rate+(st.rate||0)), pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0));
-  stopSpeech();
   if (S.ttsProvider==='speechify' && S.spKey && S.spVoice) {
     const my=++spToken;
-    spSpeak(text,S.spVoice,rate,my).catch(()=>{ if(my===spToken) deviceSpeak(text,voicePick,rate,pitch,true); });
+    spSpeak(text,S.spVoice,rate,my,undefined,done).catch(()=>{ if(my===spToken&&tok===playTok) deviceSpeak(text,voicePick,rate,pitch,true,done); });
     return; }
-  deviceSpeak(text,voicePick,rate,pitch,true); }
+  deviceSpeak(text,voicePick,rate,pitch,true,done); }
 /* Phone voices: Android ignores the chosen voice unless the language is set too. */
-function deviceSpeak(text,voice,rate,pitch,withChime){ if(!('speechSynthesis' in window)) return;
-  const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=rate; u.pitch=pitch; if(voice){ u.voice=voice; u.lang=String(voice.lang).replace('_','-'); } else u.lang='en-US'; speechSynthesis.speak(u); };
+function deviceSpeak(text,voice,rate,pitch,withChime,onDone){ if(!('speechSynthesis' in window)){ if(onDone) onDone(); return; }
+  const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=rate; u.pitch=pitch; if(voice){ u.voice=voice; u.lang=String(voice.lang).replace('_','-'); } else u.lang='en-US';
+    if(onDone){ u.onend=onDone; u.onerror=onDone; } u.onboundary=e=>{ if(spCur&&spCur.text===text&&e&&e.charIndex!=null) spCur.pos=e.charIndex; }; speechSynthesis.speak(u); };
   if (withChime && S.chime && audioCtx) { chime(); setTimeout(go, 380); } else go(); }
 /* Speechify voices (natural, uses your own Speechify API key). Repeated phrases are cached. */
 const SP='https://api.speechify.ai/v1';
 let spToken=0, spAudio=null; const spCache=new Map();
+function hushAll(){ spQ=[]; spCur=null; playTok++; stopSpeech(); }
 function stopSpeech(){ try { speechSynthesis.cancel(); } catch(e){} if(spAudio){ try { spAudio.pause(); } catch(e){} } }
 function isSpeaking(){ try { if(speechSynthesis.speaking) return true; } catch(e){} return !!(spAudio&&!spAudio.paused&&!spAudio.ended); }
 const xmlEsc=t=>String(t).replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;',"'":'&apos;','"':'&quot;'}[c]));
@@ -615,9 +648,9 @@ async function spAudioFor(text,voice,rate,key){
   let url; try { url=await req(Math.abs(pct)>=3?`<speak><prosody rate="${pct>0?'+':''}${pct}%">${xmlEsc(text)}</prosody></speak>`:text); }
   catch(e){ if(/key|limit/.test(e.message)) throw e; url=await req(text); }
   spCache.set(ck,url); if(spCache.size>150) spCache.delete(spCache.keys().next().value); return url; }
-async function spSpeak(text,voice,rate,my,key){
+async function spSpeak(text,voice,rate,my,key,onDone){
   const url=await spAudioFor(text,voice,rate,key); if(my!==undefined&&my!==spToken) return;
-  spAudio=spAudio||new Audio(); const play=()=>{ spAudio.src=url; return spAudio.play(); };
+  spAudio=spAudio||new Audio(); const play=()=>{ spAudio.onended=onDone||null; spAudio.onerror=onDone||null; spAudio.src=url; return spAudio.play(); };
   if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
   await play(); }
 async function spLoadVoices(key){
@@ -1267,7 +1300,7 @@ function tourTick(loc,to,s){
   const now=Date.now();
   /* directions first: stay quiet right before a turn and while anything is being said */
   if(s&&s.type!==10&&to<450) return;
-  if(now<(G.quietUntil||0)+(G.sim?3000:8000)) return;
+  if(speechBusy()||now-lastDoneAt<(G.sim?2500:6000)) return;
   if(now-(G.lastTour||0)<(G.sim?15000:90000)) return;
   const heard=S.heard||{}, n=x=>(heard[x.id]||0);
   /* a town as you enter it, or a place within about half a mile ahead (or just passed) */
@@ -1276,12 +1309,13 @@ function tourTick(loc,to,s){
   /* places you have heard least go first; ties are random, so trips differ */
   const low=Math.min(...cand.map(n)), pool=cand.filter(x=>n(x)===low), f=pool[Math.floor(Math.random()*pool.length)];
   const piece=f.chunks[n(f)%f.chunks.length];
-  G.toldTour[f.id]=1; G.lastTour=now;
-  heard[f.id]=n(f)+1; const ks=Object.keys(heard); if(ks.length>600) delete heard[ks[0]]; S.heard=heard; save();
-  const again=n(f)>1&&f.chunks.length>1;
+  const again=n(f)>=1&&f.chunks.length>1;
   const lead = f.town ? (again?'Back in '+f.title+'. ':(f.along<loc.along-200?'You are in ':'Coming into ')+f.title+'. ')
     : (f.along<loc.along ? 'Just passed, on your '+f.side+': ' : 'Coming up on your '+f.side+': ')+(again?'more about ':'')+f.title+'. ';
-  say(lead+piece,'tour'); }
+  if(!say(lead+piece,'tour')) return;
+  G.toldTour[f.id]=1; G.lastTour=now;
+  heard[f.id]=n(f)+1; const ks=Object.keys(heard); if(ks.length>600) delete heard[ks[0]]; S.heard=heard; save();
+}
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
@@ -1307,7 +1341,7 @@ function arrive(){ G.arrived=true; const pl=placeFor(R.to);
 function stopTimers(){ if(!G) return; clearInterval(G.timer); if(G.watch!=null) navigator.geolocation.clearWatch(G.watch);
   try{ wakeLock&&wakeLock.release(); }catch(e){} wakeLock=null; }
 function endGuide(){ stopTimers(); const det=G&&G.detour; G=null; closeCalm();
-  stopSpeech();
+  hushAll();
   if (det) R.to=det;
   document.body.classList.remove('driving'); $('endBtn').textContent='End';
   if (meMarker) { meMarker.remove(); meMarker=null; }
@@ -1319,7 +1353,7 @@ function endGuide(){ stopTimers(); const det=G&&G.detour; G=null; closeCalm();
    13. NEED A BREAK — calm screen, breathing, quiet places to stop
    =========================================================================== */
 let breathT=null;
-function openCalm(){ if(!G) return; G.paused=true; stopSpeech();
+function openCalm(){ if(!G) return; G.paused=true; hushAll();
   const home=S.places.find(p=>/^home$/i.test(p.name)||p.emoji==='🏠');
   $('calmRoot').innerHTML=`<div class="calm"><div class="calm-in">
     <h2>You're okay.</h2><div class="muted">Pull over when it's safe. Directions are paused. There's no rush.</div>
@@ -1460,7 +1494,7 @@ document.addEventListener('click', e=>{
   else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
   else if(a==='cat'){ bindSearch.to(b.dataset.q); }
   else if(a==='back-go') show('p-go');
-  else if(a==='back-routes'){ stopSpeech(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
+  else if(a==='back-routes'){ hushAll(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
   else if(a==='sel-route'){ R.sel=+b.dataset.i; R.picked=true; showRoutes(false); }
   else if(a==='rehearse') rehearse();
   else if(a==='goto-step') goStep(+b.dataset.i);
@@ -1469,7 +1503,7 @@ document.addEventListener('click', e=>{
   else if(a==='practice') startGuide(true);
   else if(a==='start') startGuide(false);
   else if(a==='repeat'){ if(lastSaid) say(lastSaid,'raw'); }
-  else if(a==='mute'){ S.voice=!S.voice; save(); b.textContent=S.voice?'Voice on':'Voice off'; if(!S.voice) stopSpeech(); }
+  else if(a==='mute'){ S.voice=!S.voice; save(); b.textContent=S.voice?'Voice on':'Voice off'; if(!S.voice) hushAll(); }
   else if(a==='speed'&&G){ G.simSpeed=G.simSpeed===1?3:G.simSpeed===3?8:1; b.textContent='speed '+G.simSpeed+'x'; }
   else if(a==='recenter'){ follow=true; $('recenter').classList.remove('on'); }
   else if(a==='end') endGuide();
