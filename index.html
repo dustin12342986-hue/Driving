@@ -383,7 +383,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -488,9 +488,26 @@ function openThemeModal(){
    4. VOICE (with a soft chime first, so it never startles)
    =========================================================================== */
 let voicePick=null, lastSaid='', audioCtx=null;
-function pickVoice(){ const v=speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang));
-  voicePick=v.find(v=>/samantha|google us english|aria|jenny/i.test(v.name))||v.find(v=>v.lang==='en-US')||v[0]||null; }
+/* Voices: whatever English voices this phone or computer has installed.
+   The list differs by device; more can be added in the phone's text-to-speech settings. */
+const ACCENT={ 'en-US':'American', 'en-GB':'British', 'en-AU':'Australian', 'en-IN':'Indian', 'en-IE':'Irish', 'en-ZA':'South African', 'en-NZ':'New Zealand', 'en-CA':'Canadian', 'en-NG':'Nigerian', 'en-SG':'Singaporean', 'en-PH':'Philippine' };
+function englishVoices(){ try { return speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang)); } catch(e){ return []; } }
+function voiceLabel(v){ const lang=String(v.lang).replace('_','-'), acc=ACCENT[lang]||lang;
+  let n=v.name.replace(/^(Microsoft|Google)\s+/i,'').replace(/\s*-\s*English.*$/i,'').replace(/\s*\(.*?\)\s*/g,' ').replace(/English/i,'').replace(/\b(US|UK|Online|Natural)\b/gi,'').replace(/\s+/g,' ').trim();
+  if(!n||/^(us|uk|united states|united kingdom)$/i.test(n)) n='Standard';
+  return acc+' · '+n+(v.localService===false?' (online)':''); }
+function pickVoice(){ const v=englishVoices();
+  voicePick=(S.voiceName&&v.find(x=>x.name===S.voiceName))||v.find(v=>/samantha|google us english|aria|jenny/i.test(v.name))||v.find(v=>v.lang==='en-US'||v.lang==='en_US')||v[0]||null;
+  const sel=$('sVoiceName'); if(sel&&sel.options.length<=1) fillVoiceSelect(); }
+function fillVoiceSelect(){ const sel=$('sVoiceName'); if(!sel) return; const v=englishVoices();
+  sel.innerHTML='<option value="">Automatic</option>'+v.map(x=>`<option value="${esc(x.name)}"${x.name===S.voiceName?' selected':''}>${esc(voiceLabel(x))}</option>`).join('');
+  const n=$('voiceCount'); if(n) n.textContent = v.length ? v.length+' English voice'+(v.length===1?'':'s')+' on this device.' : 'Loading voices...'; }
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged=pickVoice; }
+function sampleVoice(){ if(!('speechSynthesis' in window)) return; unlockAudio(); speechSynthesis.cancel();
+  const name=$('sVoiceName').value, v=englishVoices().find(x=>x.name===name)||voicePick;
+  const u=new SpeechSynthesisUtterance('In half a mile, turn left onto Main Street. The turn is on your left. Take your time.');
+  u.rate=+$('sRate').value; u.pitch=+$('sPitch').value; if(v) u.voice=v;
+  const go=()=>speechSynthesis.speak(u); if($('sChime').value==='1'&&audioCtx){ chime(); setTimeout(go,380); } else go(); }
 function unlockAudio(){ try { audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)(); if (audioCtx.state==='suspended') audioCtx.resume(); } catch (e) {} }
 function chime(){ if(!audioCtx) return; const t=audioCtx.currentTime;
   [[587.3,0],[880,0.16]].forEach(([f,o])=>{ const os=audioCtx.createOscillator(), g=audioCtx.createGain(); os.type='sine'; os.frequency.value=f;
@@ -499,7 +516,7 @@ function chime(){ if(!audioCtx) return; const t=audioCtx.currentTime;
 function say(text){ lastSaid=text; $('dSaid').textContent=text; if (G) G.lastSpoke=Date.now();
   if (!S.voice || !('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
-  const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=+S.rate; if(voicePick) u.voice=voicePick; speechSynthesis.speak(u); };
+  const go=()=>{ const u=new SpeechSynthesisUtterance(text); u.rate=+S.rate; u.pitch=+(S.pitch||1); if(voicePick) u.voice=voicePick; speechSynthesis.speak(u); };
   if (S.chime && audioCtx) { chime(); setTimeout(go, 380); } else go(); }
 
 /* ===========================================================================
@@ -1182,7 +1199,11 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sTips">Driving tips with directions</label><select id="sTips">${opt(1,S.tips?1:0,'On: an occasional tip, at most every 6 minutes')}${opt(0,S.tips?1:0,'Off: directions only')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
+    <div class="field"><label for="sVoiceName">Voice</label>
+      <div class="row"><select id="sVoiceName" style="flex:1"><option value="">Automatic</option></select><button type="button" class="btn-sm" data-action="hear-voice">▶ Hear it</button></div>
+      <div class="hint" id="voiceCount" style="margin-top:4px"></div></div>
     <div class="field"><label for="sRate">Voice speed</label><select id="sRate">${opt(0.8,S.rate,'Slower')}${opt(0.9,S.rate,'Relaxed')}${opt(1,S.rate,'Normal')}</select></div>
+    <div class="field"><label for="sPitch">Voice pitch</label><select id="sPitch">${opt(0.8,S.pitch,'Lower')}${opt(1,S.pitch,'Normal')}${opt(1.2,S.pitch,'Higher')}</select></div>
     <div class="field"><label for="sReassure">Check-ins on long stretches</label><select id="sReassure">${opt('extra',S.reassure,'Extra: every 3 minutes')}${opt('normal',S.reassure,'Normal: every 6 minutes')}${opt('quiet',S.reassure,'Quiet: turns only')}</select></div>
     <div class="field"><label for="sEarly">First heads-up for each turn</label><select id="sEarly">${opt(3219,S.early,'2 miles before')}${opt(1609,S.early,'1 mile before')}${opt(805,S.early,'Half a mile before')}</select></div>
     <div class="field"><label for="sReady">Getting-ready time before leaving (minutes)</label><input type="number" id="sReady" min="0" max="120" inputmode="numeric" value="${esc(S.ready)}"></div>
@@ -1199,9 +1220,10 @@ document.addEventListener('click', e=>{
   if(a==='close-modal') closeModal();
   else if(a==='open-theme') openThemeModal();
   else if(a==='set-theme'){ S.theme=b.dataset.id; save(); applyTheme(); openThemeModal(); }
-  else if(a==='open-settings') openSettings();
+  else if(a==='open-settings'){ openSettings(); fillVoiceSelect(); }
+  else if(a==='hear-voice') sampleVoice();
   else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
-    S.rate=+$('sRate').value; S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
+    S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.ready=Math.max(0,+$('sReady').value||0); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else show(tripPanel); }
   else if(a==='pick-place'){ const p=S.places.find(x=>x.id===b.dataset.id); if(p) goToPlace(p,false); }
