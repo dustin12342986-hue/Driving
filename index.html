@@ -618,7 +618,7 @@ function locateOnce(){
     catch(e){ if(e.code===1){ locDenied(true); throw new Error('Location is blocked for this site. The steps to fix it are at the top of the Go tab.'); }
       try { p=await getPos({ enableHighAccuracy:false, timeout:20000, maximumAge:600000 }); }
       catch(e2){ if(e2.code===1) locDenied(true); throw new Error(e2.code===1?'Location is blocked for this site. The steps to fix it are at the top of the Go tab.':'Could not get a location fix yet. Check that Location is on for your phone, then try again.'); } }
-    here=[p.coords.latitude,p.coords.longitude]; setMe(here); locDenied(false); return here;
+    here=[p.coords.latitude,p.coords.longitude]; setMe(here); locDenied(false); S.lastHere=here; save(); return here;
   })();
   locBusy.finally(()=>{ locBusy=null; }).catch(()=>{});
   return locBusy; }
@@ -728,32 +728,34 @@ function addrOf(t){ const a=[ [t['addr:housenumber'],t['addr:street']].filter(Bo
    names like "Target" use search biased to where you are; categories like
    "gas" ask for the nearest places of that type. */
 const PHOTON='https://photon.komoot.io';
-function photonRow(f, em){ const p=f.properties||{}, c=f.geometry.coordinates, la=c[1], lo=c[0];
+function biasPoint(){ if(here) return here; if(S.lastHere) return S.lastHere; if(mapReady){ const c=map.getCenter(); return [c.lat,c.lng]; } return null; }
+function photonRow(f, em, bp){ const p=f.properties||{}, c=f.geometry.coordinates, la=c[1], lo=c[0];
   const street=[p.housenumber,p.street].filter(Boolean).join(' '), addr=[street,p.city||p.town||p.village].filter(Boolean).join(', ');
   const name=p.name||street||'Place';
-  return { name, lat:la, lng:lo, addr, label:[name,addr].filter(Boolean).join(', '), d:here?hav(here,[la,lo]):null, em:em||'📍' }; }
+  return { name, lat:la, lng:lo, addr, label:[name,addr].filter(Boolean).join(', '), d:bp?hav(bp,[la,lo]):null, em:em||'📍' }; }
 async function photon(url, ms){ const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(), ms||9000);
   try { const r=await fetch(url,{ signal:ctl.signal }); if(!r.ok) return null; return await r.json(); } catch(e){ return null; } finally { clearTimeout(t); } }
 async function nearbyPlaces(q, catOnly){
-  const cat=CATS.find(c=>c.k.test(q.trim())), out=[];
+  const cat=CATS.find(c=>c.k.test(q.trim())), out=[], bp=biasPoint();
   let j;
-  if(cat){ if(!here) return [];
-    j=await photon(`${PHOTON}/reverse?lat=${here[0]}&lon=${here[1]}&radius=10&limit=12&`+cat.tags.map(t=>'osm_tag='+encodeURIComponent(t)).join('&'));
+  if(cat){ if(!bp) return [];
+    j=await photon(`${PHOTON}/reverse?lat=${bp[0]}&lon=${bp[1]}&radius=10&limit=12&`+cat.tags.map(t=>'osm_tag='+encodeURIComponent(t)).join('&'));
   } else { if(catOnly) return [];
-    j=await photon(`${PHOTON}/api/?q=${encodeURIComponent(q)}&limit=12&lang=en`+(here?`&lat=${here[0]}&lon=${here[1]}&location_bias_scale=0.1&zoom=12`:''));
+    j=await photon(`${PHOTON}/api/?q=${encodeURIComponent(q)}&limit=12&lang=en`+(bp?`&lat=${bp[0]}&lon=${bp[1]}&location_bias_scale=0.1&zoom=12`:''));
   }
-  ((j&&j.features)||[]).forEach(f=>{ const r=photonRow(f, cat&&cat.em);
-    if(here&&r.d>80000) return;
+  ((j&&j.features)||[]).forEach(f=>{ const r=photonRow(f, cat&&cat.em, bp);
+    if(bp&&r.d>80000) return;
     if(out.some(o=>o.name===r.name&&hav([o.lat,o.lng],[r.lat,r.lng])<150)) return;
     out.push(r); });
-  return here ? out.sort((x,y)=>x.d-y.d).slice(0,8) : out.slice(0,8); }
+  return bp ? out.sort((x,y)=>x.d-y.d).slice(0,8) : out.slice(0,8); }
 async function addressSearch(q){
   const base=`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
   const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error('Search did not work. Check your key in Settings.');
     const j=await r.json(); return (j.features||[]).map(f=>{ const la=f.geometry.coordinates[1], lo=f.geometry.coordinates[0], lab=f.properties.label||'';
-      return { name:f.properties.name||lab.split(',')[0], label:lab, addr:lab.split(',').slice(1).join(',').trim(), lat:la, lng:lo, d:here?hav(here,[la,lo]):null, em:'🏠' }; }); };
-  if(here){ const f=`&focus.point.lat=${here[0]}&focus.point.lon=${here[1]}`;
-    const near=await go(base+f+`&boundary.circle.lat=${here[0]}&boundary.circle.lon=${here[1]}&boundary.circle.radius=80`).catch(()=>[]);
+      return { name:f.properties.name||lab.split(',')[0], label:lab, addr:lab.split(',').slice(1).join(',').trim(), lat:la, lng:lo, d:biasPoint()?hav(biasPoint(),[la,lo]):null, em:'🏠' }; }); };
+  const bp=biasPoint();
+  if(bp){ const f=`&focus.point.lat=${bp[0]}&focus.point.lon=${bp[1]}`;
+    const near=await go(base+f+`&boundary.circle.lat=${bp[0]}&boundary.circle.lon=${bp[1]}&boundary.circle.radius=80`).catch(()=>[]);
     if(near.length) return near.sort((x,y)=>x.d-y.d);
     return go(base+f); }
   return go(base); }
@@ -768,11 +770,12 @@ function bindSearch(inp,list,which){ let t, tok=0;
       const head = which==='from' ? `<li><button data-i="here"><span class="rem">📍</span><span class="rtx"><b>My current location</b></span></button></li>` : '';
       const wait = (poi===null||geo===null) ? '<li class="empty">Looking nearby...</li>' : '';
       const none = (!all.length&&poi!==null&&geo!==null) ? `<li class="empty">${esc(err||'Nothing found. Try adding the city.')}</li>` : '';
-      const tip = !here&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
+      const tip = !here&&!S.lastHere&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
       list.innerHTML=head+all.map(row).join('')+wait+none+tip;
       list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return;
         if(b.dataset.i==='here'){ T.from=null; inp.value='My current location'; list.innerHTML=''; locateOnce().then(()=>toast('Starting from where you are now')).catch(e=>status('planStatus',e.message)); return; } pick(all[+b.dataset.i]); }; };
     draw();
+    if(!here) locateOnce().then(()=>{ if(my===tok) run(q); }).catch(()=>{});
     nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
     if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
     else if(!S.key) { geo=[]; draw(); }
