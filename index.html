@@ -295,7 +295,7 @@
     <div id="laterList"></div>
   </section>
 
-  <div class="footer-links">Map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors · Routes by openrouteservice</div>
+  <div class="footer-links">Map © OpenFreeMap, OpenMapTiles, OpenStreetMap contributors · Search by Photon (komoot) · Routes by openrouteservice</div>
 </div>
 
 <style>
@@ -714,31 +714,39 @@ function renderGo(){
    then addresses (openrouteservice). Category words like "gas" or "coffee"
    search by type. Needs location to find "the closest one". */
 const CATS=[
-  { k:/^(gas|gas stations?|fuel)$/i, label:'Gas', em:'⛽', q:'nwr["amenity"="fuel"]' },
-  { k:/^(coffee|cafes?|coffee shops?)$/i, label:'Coffee', em:'☕', q:'nwr["amenity"="cafe"]' },
-  { k:/^(food|restaurants?|eat|lunch|dinner|breakfast)$/i, label:'Food', em:'🍽️', q:'nwr["amenity"~"^(restaurant|fast_food)$"]' },
-  { k:/^(grocery|groceries|supermarkets?|grocery stores?)$/i, label:'Grocery', em:'🛒', q:'nwr["shop"~"^(supermarket|grocery)$"]' },
-  { k:/^(parking)$/i, label:'Parking', em:'🅿️', q:'nwr["amenity"="parking"]["access"!="private"]' },
-  { k:/^(pharmacy|pharmacies|drugstore)$/i, label:'Pharmacy', em:'💊', q:'nwr["amenity"="pharmacy"]' },
-  { k:/^(ev|charging|ev charging|chargers?)$/i, label:'EV charging', em:'🔌', q:'nwr["amenity"="charging_station"]' },
-  { k:/^(bathrooms?|restrooms?|toilets?)$/i, label:'Restroom', em:'🚻', q:'nwr["amenity"="toilets"]' },
-  { k:/^(parks?)$/i, label:'Park', em:'🌳', q:'nwr["leisure"="park"]' } ];
+  { k:/^(gas|gas stations?|fuel)$/i, label:'Gas', em:'⛽', tags:['amenity:fuel'] },
+  { k:/^(coffee|cafes?|coffee shops?)$/i, label:'Coffee', em:'☕', tags:['amenity:cafe'] },
+  { k:/^(food|restaurants?|eat|lunch|dinner|breakfast)$/i, label:'Food', em:'🍽️', tags:['amenity:restaurant','amenity:fast_food'] },
+  { k:/^(grocery|groceries|supermarkets?|grocery stores?)$/i, label:'Grocery', em:'🛒', tags:['shop:supermarket','shop:grocery'] },
+  { k:/^(parking)$/i, label:'Parking', em:'🅿️', tags:['amenity:parking'] },
+  { k:/^(pharmacy|pharmacies|drugstore)$/i, label:'Pharmacy', em:'💊', tags:['amenity:pharmacy'] },
+  { k:/^(ev|charging|ev charging|chargers?)$/i, label:'EV charging', em:'🔌', tags:['amenity:charging_station'] },
+  { k:/^(bathrooms?|restrooms?|toilets?)$/i, label:'Restroom', em:'🚻', tags:['amenity:toilets'] },
+  { k:/^(parks?)$/i, label:'Park', em:'🌳', tags:['leisure:park'] } ];
 function addrOf(t){ const a=[ [t['addr:housenumber'],t['addr:street']].filter(Boolean).join(' '), t['addr:city'] ].filter(Boolean).join(', '); return a; }
-async function nearbyPlaces(q){
-  if(!here) return [];
-  const cat=CATS.find(c=>c.k.test(q.trim())), a=`(around:${cat?10000:32000},${here[0]},${here[1]})`;
-  let body;
-  if(cat) body=`${cat.q}${a};`;
-  else { const rx=q.trim().replace(/[.*+?^${}()|[\]\\"]/g,'\\$&');
-    body=`nwr["brand"~"${rx}",i]${a};nwr["name"~"${rx}",i]["shop"]${a};nwr["name"~"${rx}",i]["amenity"]${a};nwr["name"~"${rx}",i]["tourism"]${a};nwr["name"~"${rx}",i]["leisure"]${a};`; }
-  const j=await overpass(`[out:json][timeout:12];(${body});out center tags 80;`,13000);
-  const out=[];
-  ((j&&j.elements)||[]).forEach(e=>{ const la=e.lat??(e.center&&e.center.lat), lo=e.lon??(e.center&&e.center.lon); if(la==null) return;
-    const t=e.tags||{}, name=t.name||t.brand||(cat&&cat.label)||q;
-    const d=hav(here,[la,lo]);
-    if(out.some(o=>o.name===name&&hav([o.lat,o.lng],[la,lo])<150)) return;
-    out.push({ name, lat:la, lng:lo, label:[name,addrOf(t)].filter(Boolean).join(', '), addr:addrOf(t), d, em:cat?cat.em:'📍' }); });
-  return out.sort((x,y)=>x.d-y.d).slice(0,8); }
+/* Nearby places come from Photon (komoot's free OpenStreetMap search):
+   names like "Target" use search biased to where you are; categories like
+   "gas" ask for the nearest places of that type. */
+const PHOTON='https://photon.komoot.io';
+function photonRow(f, em){ const p=f.properties||{}, c=f.geometry.coordinates, la=c[1], lo=c[0];
+  const street=[p.housenumber,p.street].filter(Boolean).join(' '), addr=[street,p.city||p.town||p.village].filter(Boolean).join(', ');
+  const name=p.name||street||'Place';
+  return { name, lat:la, lng:lo, addr, label:[name,addr].filter(Boolean).join(', '), d:here?hav(here,[la,lo]):null, em:em||'📍' }; }
+async function photon(url, ms){ const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(), ms||9000);
+  try { const r=await fetch(url,{ signal:ctl.signal }); if(!r.ok) return null; return await r.json(); } catch(e){ return null; } finally { clearTimeout(t); } }
+async function nearbyPlaces(q, catOnly){
+  const cat=CATS.find(c=>c.k.test(q.trim())), out=[];
+  let j;
+  if(cat){ if(!here) return [];
+    j=await photon(`${PHOTON}/reverse?lat=${here[0]}&lon=${here[1]}&radius=10&limit=12&`+cat.tags.map(t=>'osm_tag='+encodeURIComponent(t)).join('&'));
+  } else { if(catOnly) return [];
+    j=await photon(`${PHOTON}/api/?q=${encodeURIComponent(q)}&limit=12&lang=en`+(here?`&lat=${here[0]}&lon=${here[1]}&location_bias_scale=0.1&zoom=12`:''));
+  }
+  ((j&&j.features)||[]).forEach(f=>{ const r=photonRow(f, cat&&cat.em);
+    if(here&&r.d>80000) return;
+    if(out.some(o=>o.name===r.name&&hav([o.lat,o.lng],[r.lat,r.lng])<150)) return;
+    out.push(r); });
+  return here ? out.sort((x,y)=>x.d-y.d).slice(0,8) : out.slice(0,8); }
 async function addressSearch(q){
   const base=`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
   const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error('Search did not work. Check your key in Settings.');
@@ -753,7 +761,7 @@ function bindSearch(inp,list,which){ let t, tok=0;
   const pick=r=>{ T[which]={ lat:r.lat, lng:r.lng, name:r.name, label:r.label }; inp.value=r.label; list.innerHTML=''; renderGo(); };
   const row=(r,i)=>`<li><button data-i="${i}"><span class="rem">${esc(r.em)}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}${r.d!=null?`${r.addr?' · ':''}${miles(r.d)} away`:''}</span></span></button></li>`;
   const run=async q=>{ const my=++tok; let poi=null, geo=null, err=null;
-    if(!here) await locateOnce().catch(()=>{});
+    if(!here) await Promise.race([locateOnce().catch(()=>{}), new Promise(r=>setTimeout(r,4000))]);
     const draw=()=>{ if(my!==tok) return;
       const g=(geo||[]).filter(x=>!(poi||[]).some(p=>hav([p.lat,p.lng],[x.lat,x.lng])<120));
       const all=(poi||[]).concat(g).sort((x,y)=>(x.d??1e12)-(y.d??1e12));
@@ -767,11 +775,11 @@ function bindSearch(inp,list,which){ let t, tok=0;
     draw();
     nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
     if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
+    else if(!S.key) { geo=[]; draw(); }
     else addressSearch(q).then(r=>{ geo=r; draw(); }).catch(e=>{ geo=[]; err=e.message; draw(); }); };
   inp.addEventListener('input',()=>{ clearTimeout(t); T[which]=null; const q=inp.value.trim();
     if(q.length<2){ list.innerHTML=''; tok++; return; }
-    if(!S.key){ list.innerHTML='<li class="empty">Add your key in Settings to search.</li>'; return; }
-    t=setTimeout(()=>run(q),500); });
+    t=setTimeout(()=>run(q),450); });
   inp.addEventListener('focus',()=>{ if(!here) locateOnce().catch(()=>{}); });
   bindSearch[which]=q=>{ inp.value=q; inp.focus(); clearTimeout(t); run(q); }; }
 bindSearch($('toInput'),$('toResults'),'to'); bindSearch($('fromInput'),$('fromResults'),'from');
@@ -949,10 +957,12 @@ function openCalm(){ if(!G) return; G.paused=true; if('speechSynthesis' in windo
   let inhale=true; clearInterval(breathT); breathT=setInterval(()=>{ inhale=!inhale; const b=$('breath'); if(b) b.textContent=inhale?'Breathe in':'Breathe out'; },4000); }
 function closeCalm(){ clearInterval(breathT); $('calmRoot').innerHTML=''; if(G){ G.paused=false; G.lastSpoke=Date.now(); } }
 async function findStops(){ const box=$('stops'); if(!box||!G) return; const p=pointAt(G.along); box.innerHTML='<div class="empty">Looking nearby...</div>';
-  const j=await overpass(`[out:json][timeout:15];(nwr["amenity"="parking"]["access"!="private"](around:3000,${p[0]},${p[1]});nwr["leisure"="park"](around:3000,${p[0]},${p[1]}););out center 40;`, 12000);
-  const list=((j&&j.elements)||[]).map(e=>{ const la=e.lat??(e.center&&e.center.lat), lo=e.lon??(e.center&&e.center.lon); if(la==null) return null;
-    const park=e.tags&&e.tags.leisure==='park'; return { lat:la, lng:lo, name:(e.tags&&e.tags.name)||(park?'A park':'A parking lot'), kind:park?'Park':'Parking', d:hav(p,[la,lo]) }; })
-    .filter(Boolean).sort((a,b)=>a.d-b.d).slice(0,4);
+  const list=[];
+  for (const [tag,kind] of [['amenity:parking','Parking'],['leisure:park','Park']]) {
+    const j=await photon(`${PHOTON}/reverse?lat=${p[0]}&lon=${p[1]}&radius=3&limit=6&osm_tag=${encodeURIComponent(tag)}`);
+    ((j&&j.features)||[]).forEach(f=>{ const c=f.geometry.coordinates, pr=f.properties||{};
+      list.push({ lat:c[1], lng:c[0], name:pr.name||(kind==='Park'?'A park':'A parking lot'), kind, d:hav(p,[c[1],c[0]]) }); }); }
+  list.sort((a,b)=>a.d-b.d); list.splice(4);
   if(!list.length){ box.innerHTML='<div class="empty">Nothing found close by. Any safe spot to pull over works too.</div>'; return; }
   findStops.list=list;
   box.innerHTML=list.map((s,i)=>`<button class="btn-sm" data-action="stop-go" data-i="${i}"><strong>${esc(s.name)}</strong><br><span class="hint">${s.kind} · ${miles(s.d)} away</span></button>`).join(''); }
@@ -1048,7 +1058,7 @@ document.addEventListener('click', e=>{
   else if(a==='new-place-help') toast('Search a destination on Go, then tap "Save this place"');
   else if(a==='find') find();
   else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
-  else if(a==='cat'){ if(!S.key){ status('planStatus','Add your openrouteservice key in Settings first.'); return; } bindSearch.to(b.dataset.q); }
+  else if(a==='cat'){ bindSearch.to(b.dataset.q); }
   else if(a==='back-go') show('p-go');
   else if(a==='back-routes'){ if('speechSynthesis' in window) speechSynthesis.cancel(); if(meMarker){ meMarker.remove(); meMarker=null; } show('p-routes'); showRoutes(false); setTimeout(()=>{ if(map){ map.resize(); drawRoutes(true); } },120); }
   else if(a==='sel-route'){ R.sel=+b.dataset.i; showRoutes(false); }
