@@ -415,12 +415,14 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', glam:1, glamRange:[[15,15],[45,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', glam:1, glamRange:[[15,15],[75,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
 if (!S.theme) S.theme = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
 if (!Array.isArray(S.trips)) S.trips = [];
+/* Dressed up is one firm time (1 hr 15 min), not a window */
+if (S.glamRange && S.glamRange[1] && S.glamRange[1][0]===45 && S.glamRange[1][1]===75) S.glamRange[1]=[75,75];
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 
 /* ===========================================================================
@@ -1123,7 +1125,7 @@ function showRoutes(fit){
 /* Getting-ready levels: how long it takes to be ready to walk out the door. */
 const GLAM=[ { em:'🛍️', label:'Just errands' }, { em:'👔', label:'Dressed up' }, { em:'✨', label:'Full glam' } ];
 /* each level is a window: [shortest, longest] minutes to get ready */
-const GLAM_DEF=[[15,15],[45,75],[120,120]];
+const GLAM_DEF=[[15,15],[75,75],[120,120]];
 function glamRange(l){ const g=(S.glamRange&&S.glamRange[(l||1)-1])||GLAM_DEF[(l||1)-1]; const lo=Math.max(0,+g[0]||0), hi=Math.max(lo,+g[1]||lo); return [lo,hi]; }
 function glamMins(l){ return glamRange(l)[1]; }
 function rangeText(l){ const [lo,hi]=glamRange(l); return lo===hi?mins(lo*60):mins(lo*60).replace(/ min$/,'')+(lo<60&&hi>=60?' min':'')+'–'+mins(hi*60); }
