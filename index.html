@@ -1067,6 +1067,7 @@ $('arriveBy').addEventListener('change',()=>{ if(R.routes.length) leavePlan(); }
    18. START
    =========================================================================== */
 applyTheme(); initMap(); renderGo(); show('p-go');
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(()=>{});
 locateOnce().then(p=>{ if(map) map.jumpTo({ center:ll(p), zoom:13.5 }); }).catch(()=>{});
 }
 </script>
