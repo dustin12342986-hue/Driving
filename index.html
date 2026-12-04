@@ -182,7 +182,7 @@
     <div class="card" id="keyCard" hidden>
       <div class="section-title" style="margin-top:0">One setup step</div>
       <div class="muted" style="font-size:15px">Search and routes need a free openrouteservice key. Get one at
-        <a href="https://openrouteservice.org/plans/" target="_blank" rel="noopener">openrouteservice.org</a>, then paste it in Settings (⚙).</div>
+        <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>, then paste it in Settings (⚙).</div>
     </div>
     <div class="card" id="locCard" hidden>
       <div class="section-title" style="margin-top:0">Location is blocked for this site</div>
@@ -625,14 +625,12 @@ function locateOnce(){
 function locDenied(on){ const el=$('locCard'); if(el) el.hidden=!on; }
 if(navigator.permissions&&navigator.permissions.query) navigator.permissions.query({ name:'geolocation' }).then(st=>{
   locDenied(st.state==='denied'); st.onchange=()=>{ locDenied(st.state==='denied'); if(st.state==='granted') locateOnce().then(p=>map&&map.jumpTo({ center:ll(p), zoom:13.5 })).catch(()=>{}); }; }).catch(()=>{});
-const ORS='https://api.openrouteservice.org';
-async function geocode(q){ const f=here?`&focus.point.lat=${here[0]}&focus.point.lon=${here[1]}`:'';
-  const r=await fetch(`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=5&boundary.country=US${f}`);
-  if(!r.ok) throw new Error('Search did not work. Check your key in Settings.');
-  const j=await r.json(); return (j.features||[]).map(f=>({ label:f.properties.label, lat:f.geometry.coordinates[1], lng:f.geometry.coordinates[0] })); }
-async function orsRoute(body){ const r=await fetch(`${ORS}/v2/directions/driving-car/geojson`, { method:'POST',
+/* openrouteservice moved to api.heigit.org (the old host was shut down in Nov 2026). Same key. */
+const ORS_ROUTE='https://api.heigit.org/openrouteservice', ORS_GEO='https://api.heigit.org/pelias/v1';
+function keyError(status){ return status===401||status===403 ? 'The routing key was not accepted. Check it in Settings (⚙). A new key can take a few minutes to start working.' : status===429 ? 'The free routing limit for today is used up. It resets tomorrow.' : 'Routing did not work. Try again in a moment.'; }
+async function orsRoute(body){ const r=await fetch(`${ORS_ROUTE}/v2/directions/driving-car/geojson`, { method:'POST',
   headers:{ 'Authorization':S.key, 'Content-Type':'application/json', 'Accept':'application/geo+json, application/json' }, body:JSON.stringify(body) });
-  const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error((j.error&&(j.error.message||j.error))||'Routing did not work.'); return j.features||[]; }
+  const j=await r.json().catch(()=>({})); if(!r.ok){ const m=j.error&&(j.error.message||j.error); throw new Error(r.status===401||r.status===403||r.status===429 ? keyError(r.status) : (typeof m==='string'&&m ? 'Routing did not work: '+m : keyError(r.status))); } return j.features||[]; }
 function toRoute(f){ const coords=f.geometry.coordinates.map(c=>[c[1],c[0]]), steps=[];
   (f.properties.segments||[]).forEach(s=>(s.steps||[]).forEach(st=>steps.push({ type:st.type, text:st.instruction, name:st.name, dist:st.distance, dur:st.duration, wp:st.way_points })));
   /* waycategory bit 1 = highway (motorway or motorway link) */
@@ -749,8 +747,8 @@ async function nearbyPlaces(q, catOnly){
     out.push(r); });
   return bp ? out.sort((x,y)=>x.d-y.d).slice(0,8) : out.slice(0,8); }
 async function addressSearch(q){
-  const base=`${ORS}/geocode/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
-  const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error('Search did not work. Check your key in Settings.');
+  const base=`${ORS_GEO}/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
+  const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error(keyError(r.status));
     const j=await r.json(); return (j.features||[]).map(f=>{ const la=f.geometry.coordinates[1], lo=f.geometry.coordinates[0], lab=f.properties.label||'';
       return { name:f.properties.name||lab.split(',')[0], label:lab, addr:lab.split(',').slice(1).join(',').trim(), lat:la, lng:lo, d:biasPoint()?hav(biasPoint(),[la,lo]):null, em:'🏠' }; }); };
   const bp=biasPoint();
@@ -797,7 +795,7 @@ async function find(){
     const pl=placeFor(T.to);
     if (pl&&pl.route&&hav([from.lat,from.lng],pl.route.coords[0])<1000) R.routes.unshift(Object.assign({},pl.route,{ tags:['Your usual route'] }));
     status('planStatus',''); show('p-routes'); showRoutes(true); }
-  catch(e){ status('planStatus',e.message); } }
+  catch(e){ status('planStatus', /failed to fetch|load failed|network/i.test(e.message) ? 'Could not reach the routing service. Check your signal and try again.' : e.message); } }
 
 /* ===========================================================================
    10. ROUTES
@@ -1030,7 +1028,7 @@ function openPlanLater(){ const d=new Date(); const t=$('arriveBy').value||'';
 function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(v)===String(cur)?' selected':''}>${label}</option>`;
   openModal(`<h3>Settings</h3>
     <div class="field"><label for="sKey">openrouteservice key</label><input type="password" id="sKey" autocomplete="off" placeholder="Paste your key" value="${esc(S.key)}">
-      <div class="hint" style="margin-top:4px">Stays on this device. Free at <a href="https://openrouteservice.org/plans/" target="_blank" rel="noopener">openrouteservice.org</a>.</div></div>
+      <div class="hint" style="margin-top:4px">Stays on this device. Free at <a href="https://account.heigit.org/" target="_blank" rel="noopener">account.heigit.org</a>.</div></div>
     <div class="field"><label for="sPri">What matters most in a route</label><select id="sPri">${opt('pleasant',S.priority,'A pleasant drive: parks, water, trees, no highways')}${opt('calm',S.priority,'Fewest turns and tricky spots')}${opt('quick',S.priority,'Getting there fastest')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
