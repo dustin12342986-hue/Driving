@@ -838,7 +838,7 @@ async function spAudioFor(text,voice,rate,key){
    quietly underneath (unless you chose "Pause my music"). */
 function speechChunks(text){
   if(S.duck==='pause') return [text];
-  const max=68;
+  const max=46;  /* about 3 seconds of speech each */
   /* split into sentences, long sentences at commas, very long parts at word breaks */
   const sents=(String(text).match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g)||[text]).map(x=>x.trim()).filter(Boolean);
   const parts=[];
@@ -848,7 +848,7 @@ function speechChunks(text){
       if(f) parts.push(f); }); });
   /* join short neighbors; never leave a tiny piece on its own */
   const out=[]; parts.forEach(x=>{ const last=out[out.length-1];
-    if(last&&((last+' '+x).length<=max||x.length<20)) out[out.length-1]=last+' '+x; else out.push(x); });
+    if(last&&((last+' '+x).length<=max||(x.length<14&&(last+' '+x).length<=max+14))) out[out.length-1]=last+' '+x; else out.push(x); });
   return out.length?out:[text]; }
 async function spSpeak(text,voice,rate,my,key,onDone){
   const parts=speechChunks(text);
@@ -860,7 +860,11 @@ async function spSpeak(text,voice,rate,my,key,onDone){
   if(my!==undefined&&my!==spToken) return;
   spAudio=spAudio||new Audio();
   if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
-  const playOne=u=>new Promise(res=>{ spAudio.onended=()=>res(true); spAudio.onerror=()=>res(false); spAudio.onpause=()=>{ if(!spAudio.ended) res(false); }; spAudio.src=u; spAudio.play().catch(()=>res(false)); });
+  const playOne=u=>new Promise(res=>{ spAudio.onended=()=>res(true); spAudio.onerror=()=>res(false); spAudio.onpause=()=>{ if(!spAudio.ended) res(false); }; spAudio.src=u; spAudio.playbackRate=1;
+    /* a piece over 4.6 seconds would make the phone PAUSE the music instead of lowering it,
+       so a slightly long piece is played a touch faster to stay under */
+    spAudio.onloadedmetadata=()=>{ const d=spAudio.duration; if(isFinite(d)&&d>4.6&&d<5.6&&S.duck!=='pause') spAudio.playbackRate=Math.min(1.2,d/4.5); };
+    spAudio.play().catch(()=>res(false)); });
   for(let i=0;i<urls.length;i++){ let u; try { u=await urls[i]; } catch(e){
       /* a later piece failed: finish the line with the phone voice instead of starting over */
       if(my!==undefined&&my!==spToken) return; return new Promise(r=>deviceSpeak(parts.slice(i).join(' '),voicePick,rate,+(S.pitch||1),false,()=>{ if(onDone) onDone(); r(); })); }
