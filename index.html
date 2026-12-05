@@ -662,7 +662,7 @@ async function sampleVoice(){ unlockAudio(); stopSpeech();
   for(let i=0;i<8&&txt===base;i++) txt=styleText(base,'next',sid);
   const rate=Math.max(0.5,+$('sRate').value+(st.rate||0)), pitch=Math.max(0.5,+$('sPitch').value+(st.pitch||0));
   if($('sProvider').value==='speechify'){ const key=$('sSpKey').value.trim(), vid=$('sSpVoice').value;
-    if(!key||!vid){ toast('Add your Speechify key and pick a voice first'); return; }
+    if(!canSpeechify(key)||!vid){ toast('Pick a Speechify voice first'); return; }
     const n=$('spNote'); n.textContent='Playing...';
     try { await spSpeak(txt,vid,rate,undefined,key); n.textContent=''; } catch(e){ n.textContent=e.message; } return; }
   deviceSpeak(txt,vv,rate,pitch,$('sChime').value==='1'); }
@@ -748,7 +748,7 @@ function playItem(item){
   setTimeout(done, 4000+text.length*95/Math.max(0.6,+S.rate||1));
   if (!S.voice){ setTimeout(done, 300); return; }
   const st=curStyle(), rate=Math.max(0.5,+S.rate+(st.rate||0)), pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0));
-  if (S.ttsProvider==='speechify' && S.spKey && S.spVoice) {
+  if (S.ttsProvider==='speechify' && canSpeechify() && S.spVoice) {
     const my=++spToken;
     spSpeak(text,S.spVoice,rate,my,undefined,done).catch(()=>{ if(my===spToken&&tok===playTok) deviceSpeak(text,voicePick,rate,pitch,true,done); });
     return; }
@@ -760,6 +760,13 @@ function deviceSpeak(text,voice,rate,pitch,withChime,onDone){ if(!('speechSynthe
   if (withChime && S.chime && audioCtx) { chime(); setTimeout(go, 380); } else go(); }
 /* Speechify voices (natural, uses your own Speechify API key). Repeated phrases are cached. */
 const SP='https://api.speechify.ai/v1';
+/* Arriving server (your Cloudflare Worker): holds the routing and Speechify
+   keys so anyone you share the app with can use it without keys of their own.
+   A key typed into this phone's Settings is used first; the server otherwise. */
+const DEFAULT_SERVER='';
+function srv(){ return String(S.reportUrl||DEFAULT_SERVER||'').trim().replace(/\/$/,''); }
+function canRoute(){ return !!(S.key||srv()); }
+function canSpeechify(k){ return !!(k||S.spKey||srv()); }
 let spToken=0, spAudio=null; const spCache=new Map();
 function hushAll(){ spQ=[]; spCur=null; playTok++; stopSpeech(); }
 function stopSpeech(){ try { speechSynthesis.cancel(); } catch(e){} if(spAudio){ try { spAudio.pause(); } catch(e){} } }
@@ -768,7 +775,8 @@ const xmlEsc=t=>String(t).replace(/[<>&'"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&am
 async function spAudioFor(text,voice,rate,key){
   const ck=voice+'|'+rate.toFixed(2)+'|'+text; if(spCache.has(ck)) return spCache.get(ck);
   const pct=Math.round((rate-1)*100);
-  const req=async input=>{ const r=await fetch(SP+'/audio/speech',{ method:'POST', headers:{ 'Authorization':'Bearer '+(key||S.spKey), 'Content-Type':'application/json' },
+  const k=key||S.spKey, endpoint=k?SP+'/audio/speech':srv()+'/tts/speech', hd=k?{ 'Authorization':'Bearer '+k, 'Content-Type':'application/json' }:{ 'Content-Type':'application/json' };
+  const req=async input=>{ const r=await fetch(endpoint,{ method:'POST', headers:hd,
     body:JSON.stringify({ input, voice_id:voice, audio_format:'mp3', model:'simba-3.5' }) });
     if(!r.ok) throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':r.status===402||r.status===429?'Speechify limit reached for now.':'Speechify did not answer.');
     const j=await r.json(); if(!j.audio_data) throw new Error('No audio from Speechify.'); return 'data:audio/'+(j.audio_format==='wav'?'wav':'mpeg')+';base64,'+j.audio_data; };
@@ -784,7 +792,8 @@ async function spLoadVoices(key){
   /* the voice list comes in pages (next_cursor / has_more): read them all */
   let all=[], cursor=null;
   for(let page=0; page<15; page++){
-    const r=await fetch(SP+'/voices?limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):''),{ headers:{ 'Authorization':'Bearer '+key } });
+    const q='?limit=200'+(cursor?'&cursor='+encodeURIComponent(cursor):'');
+    const r=await fetch(key?SP+'/voices'+q:srv()+'/tts/voices'+q, key?{ headers:{ 'Authorization':'Bearer '+key } }:{});
     if(!r.ok){ if(page>0) break; throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':'Could not load Speechify voices.'); }
     const j=await r.json(); const arr=Array.isArray(j)?j:(j.voices||j.data||[]);
     all=all.concat(arr); cursor=j.next_cursor||null;
@@ -936,8 +945,8 @@ if(navigator.permissions&&navigator.permissions.query) navigator.permissions.que
 /* openrouteservice moved to api.heigit.org (the old host was shut down in Nov 2026). Same key. */
 const ORS_ROUTE='https://api.heigit.org/openrouteservice', ORS_GEO='https://api.heigit.org/pelias/v1';
 function keyError(status){ return status===401||status===403 ? 'The routing key was not accepted. Check it in Settings (⚙). A new key can take a few minutes to start working.' : status===429 ? 'The free routing limit for today is used up. It resets tomorrow.' : 'Routing did not work. Try again in a moment.'; }
-async function orsRoute(body){ const r=await fetch(`${ORS_ROUTE}/v2/directions/driving-car/geojson`, { method:'POST',
-  headers:{ 'Authorization':S.key, 'Content-Type':'application/json', 'Accept':'application/geo+json, application/json' }, body:JSON.stringify(body) });
+async function orsRoute(body){ const r=await fetch(S.key?`${ORS_ROUTE}/v2/directions/driving-car/geojson`:`${srv()}/ors/directions`, { method:'POST',
+  headers:S.key?{ 'Authorization':S.key, 'Content-Type':'application/json', 'Accept':'application/geo+json, application/json' }:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
   const j=await r.json().catch(()=>({})); if(!r.ok){ const m=j.error&&(j.error.message||j.error); throw new Error(r.status===401||r.status===403||r.status===429 ? keyError(r.status) : (typeof m==='string'&&m ? 'Routing did not work: '+m : keyError(r.status))); } return j.features||[]; }
 function toRoute(f){ const coords=f.geometry.coordinates.map(c=>[c[1],c[0]]); let steps=[];
   (f.properties.segments||[]).forEach(s=>(s.steps||[]).forEach(st=>steps.push({ type:st.type, text:st.instruction, name:st.name, dist:st.distance, dur:st.duration, wp:st.way_points, exit:st.exit_number||null })));
@@ -1072,7 +1081,7 @@ async function sceneryFromMap(){
       if($('p-routes').classList.contains('on')&&!G) showRoutes(false); };
     rerank();
     /* go looking for prettier ways (daytime, pleasant priority, once per search) */
-    if(night||S.priority!=='pleasant'||R.detoured||!S.key) return; R.detoured=true;
+    if(night||S.priority!=='pleasant'||R.detoured||!canRoute()) return; R.detoured=true;
     const pts=detourPoints(sh); if(!pts.length) return;
     $('sceneryNote').textContent='Looking for prettier ways...';
     const quick=Math.min(...R.routes.map(r=>r.duration));
@@ -1109,7 +1118,7 @@ function show(id){
 const T={ from:null, to:null };
 const EMOJIS=['📍','🏠','💼','🛒','☕','🍽️','🏋️','🏥','🦷','🏫','🎵','🌳','⛪','🏟️','✈️','⭐'];
 function renderGo(){
-  $('keyCard').hidden=!!S.key;
+  $('keyCard').hidden=canRoute();
   const home=specialPlace('home'), work=specialPlace('work');
   const rest=S.places.filter(p=>p!==home&&p!==work);
   const tile=p=>`<button class="tile${T.to&&T.to.placeId===p.id?' sel':''}" data-action="go-place" data-id="${esc(p.id)}"><span class="em">${esc(p.emoji||'📍')}</span><span class="nm">${esc(p.name)}</span></button>`;
@@ -1161,7 +1170,7 @@ async function nearbyPlaces(q, catOnly){
     out.push(r); });
   return bp ? out.sort((x,y)=>x.d-y.d).slice(0,8) : out.slice(0,8); }
 async function addressSearch(q){
-  const base=`${ORS_GEO}/search?api_key=${encodeURIComponent(S.key)}&text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
+  const base=(S.key?`${ORS_GEO}/search?api_key=${encodeURIComponent(S.key)}&`:`${srv()}/geo/search?`)+`text=${encodeURIComponent(q)}&size=6&boundary.country=US`;
   const go=async url=>{ const r=await fetch(url); if(!r.ok) throw new Error(keyError(r.status));
     const j=await r.json(); return (j.features||[]).map(f=>{ const la=f.geometry.coordinates[1], lo=f.geometry.coordinates[0], lab=f.properties.label||'';
       return { name:f.properties.name||lab.split(',')[0], label:lab, addr:lab.split(',').slice(1).join(',').trim(), lat:la, lng:lo, d:biasPoint()?hav(biasPoint(),[la,lo]):null, em:'🏠' }; }); };
@@ -1191,7 +1200,7 @@ function bindSearch(inp,list,which){ let t, tok=0;
     if(!here) locateOnce().then(()=>{ if(my===tok) run(q); }).catch(()=>{});
     nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
     if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
-    else if(!S.key) { geo=[]; draw(); }
+    else if(!canRoute()) { geo=[]; draw(); }
     else addressSearch(q).then(r=>{ geo=r; draw(); }).catch(e=>{ geo=[]; err=e.message; draw(); }); };
   inp.addEventListener('input',()=>{ clearTimeout(t); T[which]=null; if(which==='from') updateFromHint(); const q=inp.value.trim();
     if(q.length<2){ list.innerHTML=''; tok++; return; }
@@ -1202,7 +1211,7 @@ bindSearch($('toInput'),$('toResults'),'to'); bindSearch($('fromInput'),$('fromR
 $('catChips').innerHTML=CATS.slice(0,6).map(c=>`<button class="chip" data-action="cat" data-q="${esc(c.label)}">${c.em} ${esc(c.label)}</button>`).join('');
 function placeFor(t){ return t&&t.placeId ? S.places.find(p=>p.id===t.placeId) : null; }
 async function find(){
-  if(!S.key){ status('planStatus','Add your openrouteservice key in Settings first.'); return; }
+  if(!canRoute()){ status('planStatus','Add your openrouteservice key in Settings first.'); return; }
   if(!T.to){ status('planStatus','Pick a destination from the list or your places.'); return; }
   status('planStatus','Looking at routes and scenery...');
   try { let from=T.from; if(!from){ const h=await locateOnce(); from={ lat:h[0], lng:h[1], name:'Current location' }; }
@@ -1545,8 +1554,8 @@ function tourTick(loc,to,s){
 const POLICE_TTL=60*60000;
 function liveReports(){ const now=Date.now(); S.reports=(S.reports||[]).filter(r=>now-r.t<POLICE_TTL); return S.reports.concat(sharedReports.filter(r=>now-r.t<POLICE_TTL&&!S.reports.some(x=>hav([x.lat,x.lng],[r.lat,r.lng])<100))); }
 let sharedReports=[], sharedAt=0;
-async function pullReports(p){ if(!S.reportUrl||Date.now()-sharedAt<90000) return; sharedAt=Date.now();
-  const j=await fetchJSON(S.reportUrl.replace(/\/$/,'')+`/reports?lat=${p[0].toFixed(4)}&lng=${p[1].toFixed(4)}&r=40000`,8000);
+async function pullReports(p){ if(!srv()||Date.now()-sharedAt<90000) return; sharedAt=Date.now();
+  const j=await fetchJSON(srv()+`/reports?lat=${p[0].toFixed(4)}&lng=${p[1].toFixed(4)}&r=40000`,8000);
   if(j&&Array.isArray(j.reports)) sharedReports=j.reports.filter(r=>typeof r.lat==='number'&&typeof r.lng==='number'); }
 async function reportPolice(){
   const p = G ? pointAt(G.along) : here; if(!p){ toast('Waiting for your location'); return; }
@@ -1554,7 +1563,7 @@ async function reportPolice(){
   S.reports=(S.reports||[]).filter(x=>Date.now()-x.t<POLICE_TTL); S.reports.push(r); save();
   if(G) G.policeTold[r.lat+','+r.lng]=1;
   let shared=false;
-  if(S.reportUrl){ try { const res=await fetch(S.reportUrl.replace(/\/$/,'')+'/report',{ method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ lat:r.lat, lng:r.lng, type:'police' }) }); shared=res.ok; } catch(e){} }
+  if(srv()){ try { const res=await fetch(srv()+'/report',{ method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ lat:r.lat, lng:r.lng, type:'police' }) }); shared=res.ok; } catch(e){} }
   toast(shared?'Police reported for the next hour. Thanks.':'Police noted on this phone for the next hour.'); }
 function policeTick(loc){
   if(!S.police||!G||G.paused) return; const now=Date.now();
@@ -1664,7 +1673,7 @@ function openSpecial(kind){ specialKind=kind; specialRes=[]; const nm=kind==='ho
     <div class="modal-actions"><button class="btn-ghost" data-action="close-modal">Cancel</button></div>`);
   let t; $('spIn').addEventListener('input',e=>{ clearTimeout(t); const q=e.target.value.trim(); if(q.length<3){ $('spRes').innerHTML=''; return; }
     t=setTimeout(async()=>{ $('spRes').innerHTML='<li class="empty">Looking...</li>';
-      const [a,b2]=await Promise.all([ S.key?addressSearch(q).catch(()=>[]):Promise.resolve([]), nearbyPlaces(q).catch(()=>[]) ]);
+      const [a,b2]=await Promise.all([ canRoute()?addressSearch(q).catch(()=>[]):Promise.resolve([]), nearbyPlaces(q).catch(()=>[]) ]);
       specialRes=a.concat(b2.filter(x=>!a.some(y=>hav([x.lat,x.lng],[y.lat,y.lng])<80))).slice(0,8);
       $('spRes').innerHTML=specialRes.map((r,i)=>`<li><button data-action="special-pick" data-i="${i}"><span class="rem">${esc(r.em||'📍')}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}</span></span></button></li>`).join('')||'<li class="empty">Nothing found. Try adding the city.</li>'; },450); });
   setTimeout(()=>$('spIn').focus(),50); }
@@ -1729,8 +1738,8 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
     <div class="field"><label for="sPri">What matters most in a route</label><select id="sPri">${opt('pleasant',S.priority,'A pleasant drive: parks, water, trees, no highways')}${opt('calm',S.priority,'Fewest turns and tricky spots')}${opt('quick',S.priority,'Getting there fastest')}</select></div>
     <div class="field"><label for="sNight">After dark</label><select id="sNight">${opt(1,S.nightLit?1:0,'Prefer lit roads through towns')}${opt(0,S.nightLit?1:0,'Same as daytime')}</select></div>
     <div class="field"><label for="sPolice">Police alerts</label><select id="sPolice">${opt(1,S.police?1:0,'On: warn me about police reported ahead')}${opt(0,S.police?1:0,'Off')}</select></div>
-    <div class="field"><label for="sReportUrl">Shared reports server (optional)</label><input type="url" id="sReportUrl" placeholder="https://your-worker.workers.dev" value="${esc(S.reportUrl||'')}">
-      <div class="hint" style="margin-top:4px">Lets everyone who uses your Arriving see each other's police reports. Without it, reports stay on this phone.</div></div>
+    <div class="field"><label for="sReportUrl">Arriving server</label><input type="url" id="sReportUrl" placeholder="https://your-worker.workers.dev" value="${esc(S.reportUrl||'')}">
+      <div class="hint" style="margin-top:4px">Your Cloudflare Worker. It shares police reports and lets this phone route and use Speechify voices without its own keys. Leave blank to use the built-in one.</div></div>
     <div class="field"><label for="sTips">Driving tips with directions</label><select id="sTips">${opt(1,S.tips?1:0,'On: an occasional tip, at most every 6 minutes')}${opt(0,S.tips?1:0,'Off: directions only')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
@@ -1785,7 +1794,7 @@ document.addEventListener('click', e=>{
   else if(a==='set-size'){ S.size=b.dataset.id; save(); applyTheme(); openThemeModal(); if(R.routes.length&&$('p-routes').classList.contains('on')) showRoutes(false); }
   else if(a==='open-settings'){ openSettings(); fillVoiceSelect(); const ss=$('sStyle'); if(ss) ss.onchange=()=>{ $('styleDesc').textContent=curStyle(ss.value).desc; };
     const pv=$('sProvider'); if(pv) pv.onchange=()=>{ const sp=pv.value==='speechify'; $('spBox').style.display=sp?'':'none'; $('devVoiceBox').style.display=sp?'none':''; }; }
-  else if(a==='sp-load'){ const key=$('sSpKey').value.trim(), n=$('spNote'); if(!key){ n.textContent='Paste your Speechify key first.'; return; }
+  else if(a==='sp-load'){ const key=$('sSpKey').value.trim(), n=$('spNote'); if(!canSpeechify(key)){ n.textContent='Paste your Speechify key first.'; return; }
     n.textContent='Loading voices...';
     spLoadVoices(key).then(vs=>{ const sel=$('sSpVoice'), cur=sel.value||S.spVoice;
       const en=vs.filter(v=>v.en), other=vs.filter(v=>!v.en), o=v=>`<option value="${esc(v.id)}"${v.id===cur?' selected':''}>${esc(v.name)}${v.gender?' · '+esc(v.gender):''}${v.locale?' · '+esc(v.locale):''}</option>`;

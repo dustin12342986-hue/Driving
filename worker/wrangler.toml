@@ -1,8 +1,12 @@
-name = "arriving-reports"
+name = "arriving"
 main = "reports-worker.js"
 compatibility_date = "2026-11-01"
 
-# Run `npx wrangler kv namespace create REPORTS` once, then paste the id it prints here.
+# The police-reports storage. The id gets filled in during setup.
 [[kv_namespaces]]
 binding = "REPORTS"
 id = "PASTE_THE_ID_HERE"
+
+# Your keys are NOT in this file. They are added as hidden secrets with
+#   npx wrangler secret put ORS_KEY
+#   npx wrangler secret put SPEECHIFY_KEY
