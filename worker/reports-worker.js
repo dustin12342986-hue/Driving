@@ -110,6 +110,15 @@ export default {
       return relay(await fetch(`${GEO}/search?${q.toString()}`));
     }
 
+    /* ---------- TomTom search ---------- */
+    if (path.startsWith('/tt/search/') && req.method === 'GET') {
+      if (!env.TOMTOM_KEY) return json({ error: 'traffic key not set on server' }, 503);
+      const term = path.slice('/tt/search/'.length);
+      if (term.length > 300) return json({ error: 'too long' }, 413);
+      const q = new URLSearchParams(url.search); q.delete('key'); q.set('key', env.TOMTOM_KEY);
+      return relay(await fetch(`https://api.tomtom.com/search/2/search/${term}.json?${q.toString()}`));
+    }
+
     /* ---------- TomTom live traffic ---------- */
     if (path.startsWith('/tt/route/') && req.method === 'POST') {
       if (!env.TOMTOM_KEY) return json({ error: 'traffic key not set on server' }, 503);

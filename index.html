@@ -1319,17 +1319,34 @@ async function addressSearch(q){
     if(near.length) return near.sort((x,y)=>x.d-y.d);
     return go(base+f); }
   return go(base); }
+/* TomTom search (with the traffic key): strong on street addresses and
+   well-known places like malls, which the free map search often misses. */
+function canTTSearch(){ return !!(S.ttKey||srv()); }
+async function ttSearch(q){
+  const bp=biasPoint(), p=`limit=10&countrySet=US&typeahead=true&language=en-US`+(bp?`&lat=${bp[0].toFixed(5)}&lon=${bp[1].toFixed(5)}`:'');
+  const url=S.ttKey?`https://api.tomtom.com/search/2/search/${encodeURIComponent(q)}.json?key=${encodeURIComponent(S.ttKey)}&${p}`:`${srv()}/tt/search/${encodeURIComponent(q)}?${p}`;
+  const j=await fetchJSON(url,8000); if(!j||!Array.isArray(j.results)) return [];
+  return j.results.filter(r=>r.position).map(r=>{ const a=r.address||{}, la=r.position.lat, lo=r.position.lon;
+    const street=[a.streetNumber,a.streetName].filter(Boolean).join(' ');
+    const name=(r.poi&&r.poi.name)||street||(a.freeformAddress||'').split(',')[0]||'Place';
+    const addr=r.poi?(a.freeformAddress||''):[a.municipality,a.countrySubdivision].filter(Boolean).join(', ');
+    return { name, lat:la, lng:lo, addr, label:[name,a.freeformAddress&&a.freeformAddress!==name?a.freeformAddress:''].filter(Boolean).join(', '),
+      d:bp?hav(bp,[la,lo]):null, em:r.poi?'📍':'🏠', tt:true }; })
+    .filter(r=>!(bp&&r.d>250000)); }
 function bindSearch(inp,list,which){ let t, tok=0;
   const pick=r=>{ T[which]={ lat:r.lat, lng:r.lng, name:r.name, label:r.label }; inp.value=r.label; list.innerHTML=''; renderGo(); if(which==='from') updateFromHint(); };
   const row=(r,i)=>`<li class="rrow"><button data-i="${i}"><span class="rem">${esc(r.em)}</span><span class="rtx"><b>${esc(r.name)}</b><span>${esc(r.addr||'')}${r.d!=null?`${r.addr?' · ':''}${miles(r.d)} away`:''}</span></span></button>${which==='to'?`<button class="star${savedAt(r)?' on':''}" data-star="${i}" aria-label="Save ${esc(r.name)}">${savedAt(r)?'★':'☆'}</button>`:''}</li>`;
-  const run=async q=>{ const my=++tok; let poi=null, geo=null, err=null;
+  const run=async q=>{ const my=++tok; let poi=null, geo=null, err=null, tt=canTTSearch()?null:[];
     if(!here) await Promise.race([locateOnce().catch(()=>{}), new Promise(r=>setTimeout(r,4000))]);
     const draw=()=>{ if(my!==tok) return;
-      const g=(geo||[]).filter(x=>!(poi||[]).some(p=>hav([p.lat,p.lng],[x.lat,x.lng])<120));
-      const all=(poi||[]).concat(g).sort((x,y)=>(x.d??1e12)-(y.d??1e12));
+      /* TomTom first (best at addresses and big places), then the free searches, no doubles */
+      const near=(a,b)=>hav([a.lat,a.lng],[b.lat,b.lng])<120;
+      const t2=(tt||[]), p2=(poi||[]).filter(x=>!t2.some(y=>near(x,y))), g=(geo||[]).filter(x=>!t2.concat(p2).some(y=>near(x,y)));
+      const addrQ=/^\s*\d+\s+\S/.test(q);
+      const all = addrQ ? t2.concat(g,p2) : t2.concat(p2,g).sort((x,y)=>(x.d??1e12)-(y.d??1e12));
       const head = which==='from' ? `<li><button data-i="here"><span class="rem">📍</span><span class="rtx"><b>My current location</b></span></button></li>` : '';
-      const wait = (poi===null||geo===null) ? '<li class="empty">Looking nearby...</li>' : '';
-      const none = (!all.length&&poi!==null&&geo!==null) ? `<li class="empty">${esc(err||'Nothing found. Try adding the city.')}</li>` : '';
+      const wait = (poi===null||geo===null||tt===null) ? '<li class="empty">Looking nearby...</li>' : '';
+      const none = (!all.length&&poi!==null&&geo!==null&&tt!==null) ? `<li class="empty">${esc(err||'Nothing found. Try adding the city.')}</li>` : '';
       const tip = !here&&!S.lastHere&&poi!==null ? '<li class="hint" style="padding:6px 4px">Turn on location for this site to see the closest ones first.</li>' : '';
       list.innerHTML=head+all.map(row).join('')+wait+none+tip;
       list.onclick=e=>{ const b=e.target.closest('button'); if(!b) return;
@@ -1338,6 +1355,7 @@ function bindSearch(inp,list,which){ let t, tok=0;
     draw();
     if(!here) locateOnce().then(()=>{ if(my===tok) run(q); }).catch(()=>{});
     nearbyPlaces(q).then(r=>{ poi=r; draw(); }).catch(()=>{ poi=[]; draw(); });
+    if(tt===null) ttSearch(q).then(r=>{ tt=r; draw(); }).catch(()=>{ tt=[]; draw(); });
     if(CATS.some(c=>c.k.test(q))) { geo=[]; draw(); }
     else if(!canRoute()) { geo=[]; draw(); }
     else addressSearch(q).then(r=>{ geo=r; draw(); }).catch(e=>{ geo=[]; err=e.message; draw(); }); };
