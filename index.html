@@ -470,6 +470,21 @@
   .reportbtn { position: fixed; z-index: 5; left: 14px; bottom: calc(var(--botH, 220px) + env(safe-area-inset-bottom)); border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 10px 16px; font: inherit; font-weight: 700; box-shadow: var(--float); min-height: 48px; cursor: pointer; }
   .reportbtn.off { display: none; }
   .arrive-card { margin-top: 10px; }
+  /* Phone turned sideways: turn card on the left, trip panel on the right, map between */
+  @media (orientation: landscape) and (max-height: 600px) {
+    .d-top { left: calc(10px + env(safe-area-inset-left)); right: auto; width: min(42vw, 420px); margin: 0; top: 10px; }
+    .man { padding: 10px 14px; gap: 12px; }
+    .man .ic { width: 56px; height: 56px; } .man .ic svg { width: 42px; height: 42px; }
+    .man .dist { font-size: clamp(28px, 9vh, 42px); } .man .what { font-size: clamp(15px, 4.4vh, 19px); }
+    .d-bot { left: auto; right: calc(10px + env(safe-area-inset-right)); width: min(40vw, 400px); margin: 0; bottom: 10px; max-height: calc(100vh - 20px); overflow-y: auto; padding: 10px 12px; }
+    .eta .t { font-size: 22px; } .said { display: none; }
+    .dbtns { grid-template-columns: repeat(2, minmax(0,1fr)); } .dbtns button { min-height: 44px; }
+    .reportbtn { bottom: 12px !important; left: calc(12px + env(safe-area-inset-left)); }
+    .recenter { bottom: 12px; top: auto; right: calc(min(40vw, 400px) + 24px); }
+    body.driving .maplibregl-ctrl-bottom-right, body.driving .maplibregl-ctrl-bottom-left { bottom: 0; }
+    body.driving .maplibregl-ctrl-bottom-right { right: calc(min(40vw, 400px) + 20px); }
+  }
+  @media (orientation: landscape) and (max-height: 600px) { .wrap { max-width: 980px; } }
   body.driving .maplibregl-ctrl-bottom-right, body.driving .maplibregl-ctrl-bottom-left { bottom: var(--botH, 220px); }
   body.driving .maplibregl-ctrl-top-right { display: none; }
   /* ---- Need a break ---- */
@@ -482,7 +497,7 @@
   .calm .stops button { width: 100%; text-align: left; margin-bottom: 8px; }
 </style>
 <div id="drive">
-  <div class="d-top">
+  <div class="d-top" id="dTop">
     <div class="man" aria-live="polite">
       <div class="icring" id="dRing"><div class="ic" id="dIcon"></div></div>
       <div><div class="dist" id="dDist"></div><div class="what" id="dWhat"></div></div>
@@ -1404,7 +1419,7 @@ function update(p,simulated){ if(!G||G.arrived) return;
   const s=steps[n], to=Math.max(0,G.cum[s.wp[0]]-loc.along), after=steps[n+1];
   if (follow && mapReady) { const z = to<300 ? 17.4 : to<1200 ? 16.6 : 15.8;
     map.easeTo({ center:ll(p), bearing:brg, pitch:55, zoom:z, duration:simulated?480:900, easing:t=>t,
-      padding:{ top:Math.round(innerHeight*0.32), bottom:Math.round(($('dBot').offsetHeight||200)+20), left:0, right:0 } }); }
+      padding:camPadding() }); }
   $('dIcon').innerHTML=icon(s.type,52); $('dDist').textContent=miles(to); $('dWhat').textContent=s.text;
   { const prev=n>0?G.cum[steps[n-1].wp[0]]:0, seg=Math.max(1,G.cum[s.wp[0]]-prev); $('dRing').style.setProperty('--p', Math.round(Math.max(0,Math.min(1,1-to/Math.min(seg,1609)))*100)); }
   $('dThen').innerHTML = after&&after.type!==10 ? `${icon(after.type,24)}<span>Then ${esc(lc(after.text))}</span>` : (s.type===10?'':`${icon(10,22)}<span>Then you arrive</span>`);
@@ -1603,6 +1618,14 @@ function policeTick(loc){
     break; } }
 function setPoliceBtn(){ const b=$('policeBtn'); if(b){ b.textContent=S.police?'Police on':'Police off'; b.classList.toggle('off',!S.police); }
   const rb=$('reportBtn'); if(rb) rb.classList.toggle('off',!S.police); }
+/* Camera room: portrait keeps the car low with the turn card on top;
+   landscape (phone turned sideways) puts the car between the two side panels. */
+function isLandscape(){ return innerWidth>innerHeight && innerHeight<600; }
+function camPadding(){
+  if(isLandscape()){ const tw=($('dTop')||{}).offsetWidth||0, bw=$('dBot').offsetWidth||0;
+    return { top:Math.round(innerHeight*0.3), bottom:12, left:Math.round(tw+24), right:Math.round(bw+24) }; }
+  return { top:Math.round(innerHeight*0.32), bottom:Math.round(($('dBot').offsetHeight||200)+20), left:0, right:0 }; }
+window.addEventListener('resize',()=>{ if(G&&map){ map.resize(); follow=true; } });
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
