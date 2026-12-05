@@ -783,12 +783,15 @@ function playItem(item){
   if (G){ G.lastSpoke=Date.now(); G.quietUntil=Date.now()+600+text.length*75/Math.max(0.6,+S.rate||1); }
   let finished=false; const done=()=>{ if(finished||tok!==playTok) return; finished=true; spCur=null; lastDoneAt=Date.now(); const nx=spQ.shift(); if(nx) playItem(nx); };
   /* safety net: some phones never report "finished" */
-  setTimeout(done, 4000+text.length*95/Math.max(0.6,+S.rate||1));
+  const useSp = S.voice && S.ttsProvider==='speechify' && canSpeechify() && S.spVoice;
+  setTimeout(done, (useSp?14000:4000)+text.length*95/Math.max(0.6,+S.rate||1));
   if (!S.voice){ setTimeout(done, 300); return; }
   const st=curStyle(), rate=Math.max(0.5,+S.rate+(st.rate||0)), pitch=Math.max(0.5,+(S.pitch||1)+(st.pitch||0));
   if (S.ttsProvider==='speechify' && canSpeechify() && S.spVoice) {
     const my=++spToken;
-    spSpeak(text,S.spVoice,rate,my,undefined,done).catch(()=>{ if(my===spToken&&tok===playTok) deviceSpeak(text,voicePick,rate,pitch,true,done); });
+    spSpeak(text,S.spVoice,rate,my,undefined,done).then(()=>{ spFails=0; }).catch(e=>{
+      spFails++; if(Date.now()-spToldAt>120000){ spToldAt=Date.now(); toast('Phone voice for this line: '+((e&&e.message)||'Speechify did not answer.')); }
+      if(my===spToken&&tok===playTok) deviceSpeak(text,voicePick,rate,pitch,false,done); });
     return; }
   deviceSpeak(text,voicePick,rate,pitch,true,done); }
 /* Phone voices: Android ignores the chosen voice unless the language is set too. */
@@ -805,7 +808,7 @@ const DEFAULT_SERVER='';
 function srv(){ return String(S.reportUrl||DEFAULT_SERVER||'').trim().replace(/\/$/,''); }
 function canRoute(){ return !!(S.key||srv()); }
 function canSpeechify(k){ return !!(k||S.spKey||srv()); }
-let spToken=0, spAudio=null; const spCache=new Map();
+let spToken=0, spAudio=null, spFails=0, spToldAt=0; const spCache=new Map();
 function hushAll(){ spQ=[]; spCur=null; playTok++; stopSpeech(); }
 function stopSpeech(){ try { speechSynthesis.cancel(); } catch(e){} if(spAudio){ try { spAudio.pause(); } catch(e){} } }
 function isSpeaking(){ try { if(speechSynthesis.speaking) return true; } catch(e){} return !!(spAudio&&!spAudio.paused&&!spAudio.ended); }
@@ -814,12 +817,20 @@ async function spAudioFor(text,voice,rate,key){
   const ck=voice+'|'+rate.toFixed(2)+'|'+text; if(spCache.has(ck)) return spCache.get(ck);
   const pct=Math.round((rate-1)*100);
   const k=key||S.spKey, endpoint=k?SP+'/audio/speech':srv()+'/tts/speech', hd=k?{ 'Authorization':'Bearer '+k, 'Content-Type':'application/json' }:{ 'Content-Type':'application/json' };
-  const req=async input=>{ const r=await fetch(endpoint,{ method:'POST', headers:hd,
-    body:JSON.stringify({ input, voice_id:voice, audio_format:'mp3', model:'simba-3.5' }) });
-    if(!r.ok) throw new Error(r.status===401||r.status===403?'Speechify did not accept the key.':r.status===402||r.status===429?'Speechify limit reached for now.':'Speechify did not answer.');
-    const j=await r.json(); if(!j.audio_data) throw new Error('No audio from Speechify.'); return 'data:audio/'+(j.audio_format==='wav'?'wav':'mpeg')+';base64,'+j.audio_data; };
+  /* one try, with a time limit so a slow network can't hang the voice */
+  const once=async input=>{ const ac=new AbortController(), to=setTimeout(()=>ac.abort(),9000);
+    try { const r=await fetch(endpoint,{ method:'POST', headers:hd, signal:ac.signal,
+      body:JSON.stringify({ input, voice_id:voice, audio_format:'mp3', model:'simba-3.5' }) });
+      if(!r.ok){ const e=new Error(r.status===401||r.status===403?'Speechify did not accept the key.':r.status===402?'Speechify limit reached.':r.status===429?'busy':'Speechify did not answer.'); e.status=r.status; throw e; }
+      const j=await r.json(); if(!j.audio_data) throw new Error('No audio from Speechify.'); return 'data:audio/'+(j.audio_format==='wav'?'wav':'mpeg')+';base64,'+j.audio_data; }
+    finally { clearTimeout(to); } };
+  /* busy or a network hiccup: wait a moment and try again (up to 4 tries) */
+  const req=async input=>{ let last;
+    for(const wait of [0,500,1200,2500]){ if(wait) await new Promise(r=>setTimeout(r,wait));
+      try { return await once(input); } catch(e){ last=e; if(e.status===401||e.status===403||e.status===402) break; } }
+    if(last&&last.message==='busy') last.message='Speechify was busy.'; throw last; };
   let url; try { url=await req(Math.abs(pct)>=3?`<speak><prosody rate="${pct>0?'+':''}${pct}%">${xmlEsc(text)}</prosody></speak>`:text); }
-  catch(e){ if(/key|limit/.test(e.message)) throw e; url=await req(text); }
+  catch(e){ if(e.status===401||e.status===403||e.status===402) throw e; url=await req(text); }
   spCache.set(ck,url); if(spCache.size>150) spCache.delete(spCache.keys().next().value); return url; }
 /* Music: short sounds (under about 5 seconds) make phones LOWER other apps
    like Spotify and bring them back after; longer sounds PAUSE them. So long
@@ -841,12 +852,19 @@ function speechChunks(text){
   return out.length?out:[text]; }
 async function spSpeak(text,voice,rate,my,key,onDone){
   const parts=speechChunks(text);
-  const urls=await Promise.all(parts.map(x=>spAudioFor(x,voice,rate,key)));
+  /* one request at a time (many at once made Speechify say "busy" and the phone
+     voice took over). The first piece starts playing while the next one loads. */
+  const urls=[]; let chain=Promise.resolve();
+  parts.forEach((x,i)=>{ chain=chain.then(()=>spAudioFor(x,voice,rate,key)); urls[i]=chain; chain.catch(()=>{}); });
+  await urls[0];
   if(my!==undefined&&my!==spToken) return;
   spAudio=spAudio||new Audio();
   if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
   const playOne=u=>new Promise(res=>{ spAudio.onended=()=>res(true); spAudio.onerror=()=>res(false); spAudio.onpause=()=>{ if(!spAudio.ended) res(false); }; spAudio.src=u; spAudio.play().catch(()=>res(false)); });
-  for(const u of urls){ if(my!==undefined&&my!==spToken) return; const ok=await playOne(u); if(!ok&&my!==undefined&&my!==spToken) return; }
+  for(let i=0;i<urls.length;i++){ let u; try { u=await urls[i]; } catch(e){
+      /* a later piece failed: finish the line with the phone voice instead of starting over */
+      if(my!==undefined&&my!==spToken) return; return new Promise(r=>deviceSpeak(parts.slice(i).join(' '),voicePick,rate,+(S.pitch||1),false,()=>{ if(onDone) onDone(); r(); })); }
+    if(my!==undefined&&my!==spToken) return; const ok=await playOne(u); if(!ok&&my!==undefined&&my!==spToken) return; }
   if(onDone) onDone(); }
 function applyAudioSession(){ try { if(navigator.audioSession) navigator.audioSession.type = S.duck==='pause' ? 'transient-solo' : 'transient'; } catch(e){} }
 async function spLoadVoices(key){
@@ -2035,7 +2053,7 @@ $('arriveBy').addEventListener('change',()=>{ if(R.routes.length) leavePlan(); }
    18. START
    =========================================================================== */
 applyTheme(); initMap(); renderGo(); show('p-go'); updateFromHint();
-window.__arriving = { R, T, show, showRoutes, sceneryFromMap, loadTour, renderTour, styleText, get map(){ return map; } };
+window.__arriving = { R, T, show, showRoutes, sceneryFromMap, loadTour, renderTour, styleText, spSpeak, get map(){ return map; } };
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(()=>{});
 locateOnce().then(p=>{ if(map) map.jumpTo({ center:ll(p), zoom:13.5 }); }).catch(()=>{});
 }
