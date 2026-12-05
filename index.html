@@ -514,7 +514,7 @@
   <button class="reportbtn" id="reportBtn" data-action="report-police" aria-label="Report police here">👮 Report</button>
   <div class="d-bot" id="dBot">
     <div class="eta"><span class="t" id="dEta"></span><span class="o" id="dLeft"></span><span class="o" id="dMiles"></span>
-      <button class="tipbtn" data-action="tips" id="tipBtn">Tips on</button><button class="tipbtn" style="margin-left:6px" data-action="tour-toggle" id="tourBtn">Tour off</button><button class="tipbtn" style="margin-left:6px" data-action="police-toggle" id="policeBtn">Police on</button></div>
+      <button class="tipbtn" data-action="tips" id="tipBtn">Tips on</button><button class="tipbtn" style="margin-left:6px" data-action="tour-toggle" id="tourBtn">Tour off</button><button class="tipbtn" style="margin-left:6px" data-action="police-toggle" id="policeBtn">Police on</button><button class="tipbtn" style="margin-left:6px" data-action="sideways" id="sideBtn">⟲ Sideways</button></div>
     <div class="strip" id="dStrip"></div>
     <div class="said" id="dSaid"></div>
     <div class="dbtns">
@@ -1648,6 +1648,24 @@ function camPadding(){
     return { top:Math.round(innerHeight*0.3), bottom:12, left:Math.round(tw+24), right:Math.round(bw+24) }; }
   return { top:Math.round(innerHeight*0.32), bottom:Math.round(($('dBot').offsetHeight||200)+20), left:0, right:0 }; }
 window.addEventListener('resize',()=>{ if(G&&map){ map.resize(); follow=true; } });
+/* Sideways on demand: works even when the phone's auto-rotate is off.
+   Browsers only allow turning the screen in full screen, so this goes full
+   screen first, then locks to landscape. Tap again to go back upright. */
+let sidewaysOn=false;
+async function toggleSideways(){
+  const b=$('sideBtn');
+  try {
+    if(!sidewaysOn){
+      if(!document.fullscreenElement&&document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen({ navigationUI:'hide' });
+      await screen.orientation.lock('landscape'); sidewaysOn=true; if(b) b.textContent='⟲ Upright';
+    } else {
+      try { screen.orientation.unlock(); } catch(e){}
+      if(document.fullscreenElement&&document.exitFullscreen) await document.exitFullscreen();
+      sidewaysOn=false; if(b) b.textContent='⟲ Sideways';
+    }
+    setTimeout(()=>{ if(map){ map.resize(); follow=true; } },400);
+  } catch(e){ toast('This browser would not turn the screen. Turn on Auto rotate in your quick settings, then turn the phone.'); } }
+document.addEventListener('fullscreenchange',()=>{ if(!document.fullscreenElement&&sidewaysOn){ sidewaysOn=false; const b=$('sideBtn'); if(b) b.textContent='⟲ Sideways'; try{ screen.orientation.unlock(); }catch(e){} } });
 function marks(){ return [+S.early,MI,MI/2,MI/4,60].filter((v,i,a)=>a.indexOf(v)===i).sort((a,b)=>b-a); }
 function announce(n,s,to){
   if(G.next!==n){ G.next=n; G.done[n]=G.done[n]||{};
@@ -1672,7 +1690,7 @@ function arrive(){ G.arrived=true; const pl=placeFor(R.to);
   $('endBtn').textContent='Done'; stopTimers(); }
 function stopTimers(){ if(!G) return; clearInterval(G.timer); if(G.watch!=null) navigator.geolocation.clearWatch(G.watch);
   try{ wakeLock&&wakeLock.release(); }catch(e){} wakeLock=null; }
-function endGuide(){ stopTimers(); const det=G&&G.detour; G=null; closeCalm(); useHere();
+function endGuide(){ if(sidewaysOn) toggleSideways(); stopTimers(); const det=G&&G.detour; G=null; closeCalm(); useHere();
   hushAll();
   if (det) R.to=det;
   document.body.classList.remove('driving'); $('endBtn').textContent='End';
@@ -1905,6 +1923,7 @@ document.addEventListener('click', e=>{
     toast(S.tour?'Tour guide on':'Tour guide off'); if($('p-tour').classList.contains('on')) renderTour(); }
   else if(a==='police-toggle'){ S.police=!S.police; save(); setPoliceBtn(); toast(S.police?'Police alerts on':'Police alerts off'); }
   else if(a==='report-police') reportPolice();
+  else if(a==='sideways') toggleSideways();
   else if(a==='tips'){ S.tips=!S.tips; save(); setTipBtn(); toast(S.tips?'Driving tips on':'Driving tips off. Directions stay the same.'); }
   else if(a==='break') openCalm();
   else if(a==='calm-close') closeCalm();
