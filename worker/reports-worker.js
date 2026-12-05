@@ -13,6 +13,7 @@
      GET  /reports?lat=&lng=&r=   reports from the last hour within r meters
      POST /ors/directions         openrouteservice driving directions (geojson)
      GET  /geo/search?text=...    openrouteservice address search
+     POST /tt/route/<a>:<b>       TomTom live traffic for a route (secret TOMTOM_KEY)
      POST /tts/speech             Speechify text to speech
      GET  /tts/voices             Speechify voice list
 */
@@ -107,6 +108,18 @@ export default {
       q.delete('api_key');
       q.set('api_key', env.ORS_KEY);
       return relay(await fetch(`${GEO}/search?${q.toString()}`));
+    }
+
+    /* ---------- TomTom live traffic ---------- */
+    if (path.startsWith('/tt/route/') && req.method === 'POST') {
+      if (!env.TOMTOM_KEY) return json({ error: 'traffic key not set on server' }, 503);
+      const loc = path.slice('/tt/route/'.length);
+      if (!/^[-0-9.,:]+$/.test(loc)) return json({ error: 'bad locations' }, 400);
+      const body = await req.text();
+      if (body.length > 20000) return json({ error: 'too long' }, 413);
+      const q = new URLSearchParams(url.search); q.delete('key'); q.set('key', env.TOMTOM_KEY);
+      return relay(await fetch(`https://api.tomtom.com/routing/1/calculateRoute/${loc}/json?${q.toString()}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body }));
     }
 
     /* ---------- Speechify voices ---------- */
