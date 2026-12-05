@@ -470,6 +470,11 @@
   .reportbtn { position: fixed; z-index: 5; left: 14px; bottom: calc(var(--botH, 220px) + env(safe-area-inset-bottom)); border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 10px 16px; font: inherit; font-weight: 700; box-shadow: var(--float); min-height: 48px; cursor: pointer; }
   .reportbtn.off { display: none; }
   .arrive-card { margin-top: 10px; }
+  .busybar { position: fixed; z-index: 1200; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translate(-50%,-140%); display: flex; gap: 10px; align-items: center;
+    background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: var(--float); border-radius: 999px; padding: 10px 18px; font-weight: 700; font-size: 15px; max-width: 92vw; transition: transform .25s; }
+  .busybar.on { transform: translate(-50%,0); }
+  .busybar .spin { width: 16px; height: 16px; border-radius: 50%; border: 3px solid var(--accent-soft); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   /* Phone turned sideways: turn card on the left, trip panel on the right, map between */
   @media (orientation: landscape) and (max-height: 600px) {
     .d-top { left: calc(10px + env(safe-area-inset-left)); right: auto; width: min(42vw, 420px); margin: 0; top: 10px; }
@@ -959,7 +964,7 @@ function placeMap(slotPanel){ const slot=document.querySelector('#'+slotPanel+' 
 /* ===========================================================================
    7. LOCATION + OPENROUTESERVICE + OVERPASS
    =========================================================================== */
-let here=null;
+let here=null, hereAt=0;
 /* Location: tries precise GPS first, then a quicker rough fix, so it works
    indoors too. Explains plainly what to change if it's blocked. */
 let locBusy=null;
@@ -974,7 +979,7 @@ function locateOnce(){
     catch(e){ if(e.code===1){ locDenied(true); throw new Error('Location is blocked for this site. The steps to fix it are at the top of the Go tab.'); }
       try { p=await getPos({ enableHighAccuracy:false, timeout:20000, maximumAge:600000 }); }
       catch(e2){ if(e2.code===1) locDenied(true); throw new Error(e2.code===1?'Location is blocked for this site. The steps to fix it are at the top of the Go tab.':'Could not get a location fix yet. Check that Location is on for your phone, then try again.'); } }
-    here=[p.coords.latitude,p.coords.longitude]; setMe(here); locDenied(false); S.lastHere=here; save(); setTimeout(updateFromHint,0); return here;
+    here=[p.coords.latitude,p.coords.longitude]; hereAt=Date.now(); setMe(here); locDenied(false); S.lastHere=here; save(); setTimeout(updateFromHint,0); return here;
   })();
   locBusy.finally(()=>{ locBusy=null; }).catch(()=>{});
   return locBusy; }
@@ -1249,16 +1254,32 @@ function bindSearch(inp,list,which){ let t, tok=0;
 bindSearch($('toInput'),$('toResults'),'to'); bindSearch($('fromInput'),$('fromResults'),'from');
 $('catChips').innerHTML=CATS.slice(0,6).map(c=>`<button class="chip" data-action="cat" data-q="${esc(c.label)}">${c.em} ${esc(c.label)}</button>`).join('');
 function placeFor(t){ return t&&t.placeId ? S.places.find(p=>p.id===t.placeId) : null; }
+/* Shows right away that a tap did something, at the top of the screen. */
+function busy(msg){ let el=$('busyBar'); if(!el){ el=document.createElement('div'); el.id='busyBar'; el.className='busybar'; document.body.appendChild(el); }
+  if(msg){ el.innerHTML='<span class="spin"></span><span>'+esc(msg)+'</span>'; el.classList.add('on'); } else el.classList.remove('on'); }
+function findFail(msg){ busy(''); status('planStatus',msg); toast(msg); }
+/* Where am I, without a long wait: a recent fix is used right away; otherwise
+   GPS gets a few seconds, then the last known spot is used. */
+async function startPoint(){
+  if(here&&Date.now()-(hereAt||0)<120000) return here;
+  const quick=new Promise(r=>setTimeout(()=>r(null),6000));
+  const p=await Promise.race([locateOnce().catch(e=>{ if(!S.lastHere) throw e; return null; }), quick]);
+  if(p) return p;
+  if(S.lastHere){ toast('Using your last known spot. GPS is still warming up.'); return S.lastHere; }
+  return locateOnce(); }
+let finding=false;
 async function find(){
-  if(!canRoute()){ status('planStatus','Add your openrouteservice key in Settings first.'); return; }
-  if(!T.to){ status('planStatus','Pick a destination from the list or your places.'); return; }
-  status('planStatus','Looking at routes and scenery...');
-  try { let from=T.from; if(!from){ const h=await locateOnce(); from={ lat:h[0], lng:h[1], name:'Current location' }; }
+  if(finding) return;
+  if(!canRoute()){ findFail('Add your openrouteservice key in Settings first.'); return; }
+  if(!T.to){ findFail('Pick a destination from the list or your places.'); return; }
+  finding=true; status('planStatus',''); busy('Finding the way to '+(T.to.name||'your destination')+'...');
+  try { let from=T.from; if(!from){ const h=await startPoint(); from={ lat:h[0], lng:h[1], name:'Current location' }; }
     R.from=from; R.to=T.to; R.routes=await findRoutes(from,T.to); R.sel=0; R.picked=false; R.detoured=false; R.measured=false; bringState={};
     const pl=placeFor(T.to);
     if (pl&&pl.route&&hav([from.lat,from.lng],pl.route.coords[0])<1000) R.routes.unshift(Object.assign({},pl.route,{ tags:['Your usual route'] }));
-    status('planStatus',''); show('p-routes'); showRoutes(true); }
-  catch(e){ status('planStatus', /failed to fetch|load failed|network/i.test(e.message) ? 'Could not reach the routing service. Check your signal and try again.' : e.message); } }
+    busy(''); status('planStatus',''); show('p-routes'); showRoutes(true); }
+  catch(e){ findFail(/failed to fetch|load failed|network/i.test(e.message) ? 'Could not reach the routing service. Check your signal and try again.' : e.message); }
+  finally { finding=false; busy(''); } }
 
 /* ===========================================================================
    10. ROUTES
