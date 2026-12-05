@@ -518,7 +518,7 @@
    1. STATE
    =========================================================================== */
 const KEY = 'arriving.v1';
-const DEF = { key:'', look:'vivid', size:'comfort', police:true, reportUrl:'', reports:[], glam:1, glamRange:[[15,15],[75,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
+const DEF = { key:'', duck:'lower', look:'vivid', size:'comfort', police:true, reportUrl:'', reports:[], glam:1, glamRange:[[15,15],[75,75],[120,120]], ttsProvider:'device', spKey:'', spVoice:'', spVoiceName:'', tour:false, heard:{}, style:'calm', voiceName:'', pitch:1, tips:true, nightLit:true, voice:true, chime:true, rate:0.9, early:3219, reassure:'normal', ready:10, buffer:10, priority:'pleasant',
   places:[], trips:[], theme:'', accentColor:'#2a8c84' };
 let S;
 try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { S = Object.assign({}, DEF); }
@@ -577,7 +577,7 @@ function applyTheme(){
   } else ['--accent','--accent-2','--accent-soft','--grad'].forEach(v => root.style.removeProperty(v));
   root.setAttribute('data-look', S.look||'vivid'); root.setAttribute('data-size', S.size||'comfort');
   const tc=document.querySelector('meta[name="theme-color"]'); if(tc) tc.setAttribute('content', cssColor('--bg')||'#2a8c84');
-  startHeaderAnim(); styleMap(); if(map) setTimeout(()=>map.resize(),60);
+  startHeaderAnim(); styleMap(); if(map) setTimeout(()=>map.resize(),60); applyAudioSession();
 }
 const LOGO_STOPS = ['#2ec4b6','#2a8c84','#3a82d0','#6a6fd6'];
 const DARK_THEMES=['dark','night','contrast'];
@@ -783,11 +783,34 @@ async function spAudioFor(text,voice,rate,key){
   let url; try { url=await req(Math.abs(pct)>=3?`<speak><prosody rate="${pct>0?'+':''}${pct}%">${xmlEsc(text)}</prosody></speak>`:text); }
   catch(e){ if(/key|limit/.test(e.message)) throw e; url=await req(text); }
   spCache.set(ck,url); if(spCache.size>150) spCache.delete(spCache.keys().next().value); return url; }
+/* Music: short sounds (under about 5 seconds) make phones LOWER other apps
+   like Spotify and bring them back after; longer sounds PAUSE them. So long
+   lines are spoken in short pieces, back to back, to keep your music playing
+   quietly underneath (unless you chose "Pause my music"). */
+function speechChunks(text){
+  if(S.duck==='pause') return [text];
+  const max=68;
+  /* split into sentences, long sentences at commas, very long parts at word breaks */
+  const sents=(String(text).match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g)||[text]).map(x=>x.trim()).filter(Boolean);
+  const parts=[];
+  sents.forEach(x=>{ if(x.length<=max){ parts.push(x); return; }
+    x.split(/(?<=,)\s+/).forEach(f=>{
+      while(f.length>max){ let cut=f.lastIndexOf(' ',max); if(cut<30) cut=f.indexOf(' ',max); if(cut<0) break; parts.push(f.slice(0,cut)); f=f.slice(cut+1); }
+      if(f) parts.push(f); }); });
+  /* join short neighbors; never leave a tiny piece on its own */
+  const out=[]; parts.forEach(x=>{ const last=out[out.length-1];
+    if(last&&((last+' '+x).length<=max||x.length<20)) out[out.length-1]=last+' '+x; else out.push(x); });
+  return out.length?out:[text]; }
 async function spSpeak(text,voice,rate,my,key,onDone){
-  const url=await spAudioFor(text,voice,rate,key); if(my!==undefined&&my!==spToken) return;
-  spAudio=spAudio||new Audio(); const play=()=>{ spAudio.onended=onDone||null; spAudio.onerror=onDone||null; spAudio.src=url; return spAudio.play(); };
+  const parts=speechChunks(text);
+  const urls=await Promise.all(parts.map(x=>spAudioFor(x,voice,rate,key)));
+  if(my!==undefined&&my!==spToken) return;
+  spAudio=spAudio||new Audio();
   if(S.chime&&audioCtx){ chime(); await new Promise(r=>setTimeout(r,380)); if(my!==undefined&&my!==spToken) return; }
-  await play(); }
+  const playOne=u=>new Promise(res=>{ spAudio.onended=()=>res(true); spAudio.onerror=()=>res(false); spAudio.onpause=()=>{ if(!spAudio.ended) res(false); }; spAudio.src=u; spAudio.play().catch(()=>res(false)); });
+  for(const u of urls){ if(my!==undefined&&my!==spToken) return; const ok=await playOne(u); if(!ok&&my!==undefined&&my!==spToken) return; }
+  if(onDone) onDone(); }
+function applyAudioSession(){ try { if(navigator.audioSession) navigator.audioSession.type = S.duck==='pause' ? 'transient-solo' : 'transient'; } catch(e){} }
 async function spLoadVoices(key){
   /* the voice list comes in pages (next_cursor / has_more): read them all */
   let all=[], cursor=null;
@@ -1742,6 +1765,7 @@ function openSettings(){ const opt=(v,cur,label)=>`<option value="${v}"${String(
       <div class="hint" style="margin-top:4px">Your Cloudflare Worker. It shares police reports and lets this phone route and use Speechify voices without its own keys. Leave blank to use the built-in one.</div></div>
     <div class="field"><label for="sTips">Driving tips with directions</label><select id="sTips">${opt(1,S.tips?1:0,'On: an occasional tip, at most every 6 minutes')}${opt(0,S.tips?1:0,'Off: directions only')}</select></div>
     <div class="field"><label for="sVoice">Spoken directions</label><select id="sVoice">${opt(1,S.voice?1:0,'On')}${opt(0,S.voice?1:0,'Off')}</select></div>
+    <div class="field"><label for="sDuck">When Arriving talks over your music</label><select id="sDuck">${opt('lower',S.duck||'lower','Lower my music, then bring it back')}${opt('pause',S.duck||'lower','Pause my music while it talks')}</select></div>
     <div class="field"><label for="sChime">Soft chime before the voice</label><select id="sChime">${opt(1,S.chime?1:0,'On')}${opt(0,S.chime?1:0,'Off')}</select></div>
     <div class="field"><label for="sStyle">Voice style</label>
       <select id="sStyle">${Object.entries(STYLES).map(([k,v])=>`<option value="${k}"${k===(S.style||'calm')?' selected':''}>${v.em} ${esc(v.label)}</option>`).join('')}</select>
@@ -1801,7 +1825,7 @@ document.addEventListener('click', e=>{
       sel.innerHTML=(en.length?`<optgroup label="English">${en.map(o).join('')}</optgroup>`:'')+(other.length?`<optgroup label="Other languages">${other.map(o).join('')}</optgroup>`:'')||'<option value="">No voices found</option>';
       n.textContent=en.length+' English voices'+(other.length?' and '+other.length+' others':'')+'. Pick one and tap Hear it.'; }).catch(e=>{ n.textContent=e.message; }); }
   else if(a==='hear-voice') sampleVoice();
-  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.police=$('sPolice').value==='1'; S.reportUrl=$('sReportUrl').value.trim(); S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
+  else if(a==='save-settings'){ S.key=$('sKey').value.trim(); S.priority=$('sPri').value; S.nightLit=$('sNight').value==='1'; S.tips=$('sTips').value==='1'; S.duck=$('sDuck').value; applyAudioSession(); S.police=$('sPolice').value==='1'; S.reportUrl=$('sReportUrl').value.trim(); S.voice=$('sVoice').value==='1'; S.chime=$('sChime').value==='1';
     S.rate=+$('sRate').value; S.voiceName=$('sVoiceName').value; S.style=$('sStyle').value; S.ttsProvider=$('sProvider').value; S.spKey=$('sSpKey').value.trim(); { const sv=$('sSpVoice'); if(sv.value){ S.spVoice=sv.value; S.spVoiceName=sv.options[sv.selectedIndex].text; } } S.pitch=+$('sPitch').value; pickVoice(); S.reassure=$('sReassure').value; S.early=+$('sEarly').value;
     S.glamRange=[1,2,3].map(i=>{ const lo=Math.max(0,+$('sGlamLo'+i).value||0), hi=Math.max(lo,+$('sGlamHi'+i).value||lo); return [lo,hi]; }); S.buffer=Math.max(0,+$('sBuffer').value||0); save(); closeModal(); renderGo(); if(R.routes.length) leavePlan(); toast('Settings saved'); }
   else if(a==='tab'){ const id=b.dataset.id; if(id==='places'){ renderPlaces(); show('p-places'); } else if(id==='later'){ renderLater(); show('p-later'); } else if(id==='tour'){ show('p-tour'); renderTour(); } else show(tripPanel); }
