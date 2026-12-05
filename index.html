@@ -238,6 +238,7 @@
 </style>
 <div class="mapcard" id="mapcard"><div id="map" role="application" aria-label="Map"></div>
   <button class="locbtn" data-action="locate-me" aria-label="Show my location">📍</button>
+  <button class="locbtn" style="top:60px" data-action="map-reload" aria-label="Reload the map" title="Reload the map">↻</button>
   <div class="map-note" id="mapNote" hidden></div></div>
 
 <div class="wrap" id="wrap">
@@ -890,10 +891,26 @@ function initMap(){
   if (!window.maplibregl) { $('mapNote').hidden=false; $('mapNote').textContent='The map could not load. Check your connection.'; return; }
   map = new maplibregl.Map({ container:'map', style:STYLE_URL, center:[-97.0781,32.9343], zoom:11.5, attributionControl:{ compact:true }, pitchWithRotate:true });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch:true }), 'top-right');
-  map.on('load', () => { mapReady=true; addLayers(); styleMap(); if (R.routes.length) drawRoutes(true); if (here) setMe(here); });
+  map.on('load', () => { mapReady=true; $('mapNote').hidden=true; addLayers(); styleMap(); if (R.routes.length) drawRoutes(!G); if (G) { follow=true; } else if (here) setMe(here); });
+  /* phones can take the map's graphics memory back (switching apps, screen
+     sleep). When that happens the map goes blank, so rebuild it. */
+  map.on('webglcontextlost', () => { mapLost=true; setTimeout(()=>{ if(!document.hidden) rebuildMap(); }, 600); });
+  clearTimeout(initMap._t); initMap._t=setTimeout(()=>{ if(!mapReady){ $('mapNote').hidden=false; $('mapNote').innerHTML='The map is slow to load. <button class="btn-sm" data-action="map-reload" style="margin-left:6px">↻ Reload map</button>'; } }, 12000);
   map.on('dragstart', e => { if (G && e.originalEvent) { follow=false; $('recenter').classList.add('on'); } });
   map.on('error', e => { if (!mapReady && e && e.error && /style|fetch|Failed/i.test(String(e.error.message||''))) { $('mapNote').hidden=false; $('mapNote').textContent='The map is having trouble loading. Routes and directions still work.'; } });
 }
+let mapLost=false;
+function rebuildMap(){
+  mapLost=false; try { if(map) map.remove(); } catch(e){}
+  map=null; mapReady=false; meMarker=null; endMarker=null; $('map').innerHTML='';
+  initMap(); if(G&&G.r) setTimeout(()=>{ if(G) update(G.sim?pointAt(G.along):(here||pointAt(G.along)), !!G.sim); }, 1500); }
+function mapLooksBroken(){
+  if(!map) return true; if(mapLost) return true;
+  const c=map.getCanvas&&map.getCanvas(); if(!c||!c.isConnected||!c.width||!c.height) return true;
+  try { const gl=map.painter&&map.painter.context&&map.painter.context.gl; if(gl&&gl.isContextLost&&gl.isContextLost()) return true; } catch(e){}
+  return false; }
+document.addEventListener('visibilitychange', () => { if(!document.hidden && window.maplibregl && mapLooksBroken()) rebuildMap(); else if(!document.hidden && map) map.resize(); });
+setInterval(() => { if(!document.hidden && window.maplibregl && map && mapReady && mapLooksBroken()) rebuildMap(); }, 15000);
 function firstSymbol(){ const l=(map.getStyle().layers||[]).find(l=>l.type==='symbol'); return l && l.id; }
 const EMPTY = { type:'FeatureCollection', features:[] };
 function addLayers(){
@@ -1901,6 +1918,7 @@ document.addEventListener('click', e=>{
       document.querySelectorAll('#emojiRow .iconbtn').forEach(x=>{ const on=x.dataset.e===pickEmoji; x.style.borderColor=on?'var(--accent)':''; x.style.background=on?'var(--accent-soft)':''; }); } }
   else if(a==='new-place-help'){ show('p-go'); $('toInput').focus(); toast('Search for a place, then tap ☆ to save it'); }
   else if(a==='find') find();
+  else if(a==='map-reload'){ rebuildMap(); toast('Reloading the map'); }
   else if(a==='from-here'){ e.preventDefault(); useHere(); }
   else if(a==='locate-me'){ locateOnce().then(p=>{ if(mapReady&&!G) map.flyTo({ center:ll(p), zoom:15, duration:700 }); }).catch(e=>toast(e.message)); }
   else if(a==='cat'){ bindSearch.to(b.dataset.q); }
