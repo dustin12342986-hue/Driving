@@ -1552,6 +1552,27 @@ function factChunks(t){ t=String(t||'').replace(/\s*\([^()]*\)/g,'').replace(/\s
   const parts=(t.match(/[^.!?]+[.!?]+(\s|$)/g)||[t]).map(x=>x.trim()).filter(Boolean), out=[]; let cur='';
   for(const p of parts){ if(cur&&(cur+' '+p).length>240){ out.push(cur); cur=p; } else cur=cur?cur+' '+p:p; }
   if(cur) out.push(cur); return out.filter(c=>c.length>40).slice(0,6); }
+/* History over geography: score each sentence for "something happened here"
+   (a year, an event, a story) and against map facts (location, size, census). */
+const YEAR_RX=/\b(1[0-9]{3}|20[0-2][0-9])s?\b/;
+const EVENT_RX=/\b(built|constructed|opened|founded|established|burn(ed|t)|fires?|destroy(ed)?|battles?|fought|raids?|massacre|killed|murder(ed)?|shot|shootout|gunfight|robb(ed|ery)|outlaws?|flood(ed)?|tornado|storm|explosion|crash(ed)?|wreck|filmed|movie|visited|stayed|performed|played|concert|signed|discover(ed|y)|invent(ed|ion)|first|oldest|famous|legend(ary)?|haunted|ghosts?|rumou?red|nicknamed|named (after|for)|once|originally|used as|served as|converted|moved|relocated|demolished|closed|saved|restored|National Register|landmark|record|world's|largest|president|governor|cattle|railroad|stagecoach|frontier|civil war|world war|prohibition|bootleg|speakeasy|scandal|riot|strike|protest|trial|escaped?|hid(e|ing)|secret|surviv(ed|or)|died|born here|grew up)\b/gi;
+const GEO_RX=/\b(is located|located (in|at|on|along|near)|lies (in|on|along|about)|situated|square (miles?|kilomet)|acres? in (size|area)|elevation|population|census|median|households?|per capita|kilomet(er|re)s?|county seat|unincorporated|zip code|area code|interstate \d|state highway|exit \d|bordered by|consists of|total area)\b/i;
+function storyScore(x){ const ev=(String(x).match(EVENT_RX)||[]).length;
+  return (YEAR_RX.test(x)?2:0)+Math.min(ev,3)-(GEO_RX.test(x)?4:0)-((String(x).match(/\d/g)||[]).length>14?2:0); }
+const SKIP_SEC=/references|see also|external links|notes|further reading|bibliography|sources|gallery|citations|footnotes|demograph|census|climate|geography|transport|education|government/i;
+/* Stories from a whole article: the sentences most like "something happened here",
+   in the order the article tells them. */
+function storyChunks(text,max){
+  const secs=String(text).split(/\n(?===+ )/), keep=[];
+  secs.forEach(sec=>{ const m=sec.match(/^(=+)\s*(.+?)\s*=+\s*\n?/); if(m&&SKIP_SEC.test(m[2])) return; keep.push(m?sec.slice(m[0].length):sec); });
+  const clean=String(keep.join(' ')).replace(/\s*\([^()]*\)/g,'').replace(/\s*\[[^\]]*\]/g,'').replace(/=+[^=\n]+=+/g,' ').replace(/\s+/g,' ').trim();
+  const sents=(clean.match(/[^.!?]+[.!?]+(\s|$)/g)||[]).map(x=>x.trim()).filter(x=>x.length>35&&x.length<320);
+  const picked=sents.map((x,i)=>({ x, i, sc:storyScore(x) })).filter(o=>o.sc>=2);
+  /* best stories first, but read each story's sentences in article order */
+  const top=picked.slice().sort((a,b)=>b.sc-a.sc).slice(0,(max||4)*2).sort((a,b)=>a.i-b.i);
+  const out=[]; let cur='', last=-9;
+  for(const o of top){ if(cur&&((cur+' '+o.x).length>250||o.i!==last+1)){ out.push(cur); cur=o.x; } else cur=cur?cur+' '+o.x:o.x; last=o.i; }
+  if(cur) out.push(cur); return out.slice(0,max||4); }
 /* Pick the interesting parts of a city article: the opening, then history,
    landmarks, culture, parks, sports, festivals and notable people. Skips
    demographics, government, schools and census numbers. */
@@ -1568,13 +1589,14 @@ function cityFacts(text,town){
   const sents=t=>(clean(t).match(/[^.!?]+[.!?]+(\s|$)/g)||[]).map(x=>x.trim()).filter(x=>x.length>30&&x.length<300&&!statLike(x));
   const chunk=(arr,max)=>{ const out=[]; let cur=''; for(const x of arr){ if(cur&&(cur+' '+x).length>260){ out.push(cur); cur=x; } else cur=cur?cur+' '+x:x; } if(cur) out.push(cur); return out.slice(0,max); };
   const lead={ history:'A bit of history. ', notable:'Here is a fun one. ', culture:'Something locals know. ' };
-  const out=chunk(sents(intro.join(' ')),2);
+  const story=storyChunks(text,4).map((c,i)=>(i?'Another story. ':'A bit of history. ')+c);
+  const out=story.concat(chunk(sents(intro.join(' ')),2).filter(c=>!story.some(x=>x.includes(c.slice(0,60)))));
   want.forEach(w=>{ const k=/history|historic/i.test(w.head)?'history':/notable|popular culture|film|music/i.test(w.head)?'notable':'culture';
-    chunk(sents(w.body),3).forEach(c=>out.push(lead[k]+c)); });
+    chunk(sents(w.body),3).forEach(c=>{ if(!out.some(o=>o.includes(c.slice(0,60)))) out.push(lead[k]+c); }); });
   /* keep the opening first, then mix sections so trips vary */
-  const head=out.slice(0,1), rest=out.slice(1);
+  const head=out.slice(0,story.length?1:1), rest=out.slice(1);
   for(let i=rest.length-1;i>0;i--){ const j=(i*7+town.length)%(i+1); [rest[i],rest[j]]=[rest[j],rest[i]]; }
-  return head.concat(rest).slice(0,14); }
+  return head.concat(rest).slice(0,18); }
 function routeAlong(r,cum,lat,lng){ let best={ d:1e12, i:0 }; const k=r.coords;
   for(let i=0;i<k.length-1;i+=1){ const q=project([lat,lng],k[i],k[i+1]); if(q.d<best.d) best={ d:q.d, i, t:q.t }; }
   const a=k[best.i], b=k[Math.min(k.length-1,best.i+1)], kx=Math.cos(lat*Math.PI/180);
@@ -1619,6 +1641,20 @@ function loadTour(r){
       const pages=(j&&j.query&&j.query.pages)||{};
       found.slice(i,i+20).forEach(f=>{ if(f.town) return; const pg=pages[f.id]; if(!pg) return; f.chunks=factChunks(pg.extract); f.fact=f.chunks[0]||''; f.desc=pg.description||''; f.url='https://en.wikipedia.org/?curid='+f.id; });
     }
+    /* the real stories: read the whole article for the places most likely to have one
+       (historic buildings, battles, fires, landmarks) and put "what happened here" first */
+    const histRx=/historic|history|battle|massacre|fire|tornado|raid|shootout|landmark|national register|museum|cemetery|church|fort|depot|station|bridge|hotel|theat(er|re)|mansion|house|mill|school|courthouse|ranch|trail|memorial|monument|site|district|building/i;
+    const places=found.filter(f=>!f.town&&f.chunks&&f.chunks.length)
+      .map(f=>({ f, pr:(histRx.test(f.title+' '+(f.desc||''))?3:0)+storyScore(f.fact||'')-f.d/400 }))
+      .sort((a,b)=>b.pr-a.pr).slice(0,30).map(o=>o.f);
+    for(let i=0;i<places.length;i+=6){
+      await Promise.all(places.slice(i,i+6).map(async f=>{
+        const j=await fetchJSON(`${WIKI}?action=query&prop=extracts&explaintext=1&exsectionformat=wiki&pageids=${f.id}&format=json&origin=*`,9000);
+        const pg=j&&j.query&&j.query.pages&&j.query.pages[f.id]; if(!pg||!pg.extract) return;
+        const st=storyChunks(pg.extract,4).map((c,k)=>(k?'Another story from there. ':'Here is what happened there. ')+c);
+        if(!st.length) return; f.hist=st.length;
+        const before=f.chunks.filter(c=>!st.some(x=>x.includes(c.slice(0,60))));
+        f.chunks=st.concat(before); f.fact=f.chunks[0]; })); }
     /* keep every real article (no stubs or lists); the drive picks which to tell */
     return found.filter(f=>f.chunks&&f.chunks.length&&f.fact.length>60&&!/^List of/i.test(f.title)).sort((a,b)=>a.along-b.along).slice(0,80);
   })();
@@ -1648,7 +1684,9 @@ function tourTick(loc,to,s){
     : !G.toldTour[x.id]&&x.along>loc.along-400&&x.along<loc.along+900);
   if(!cand.length) return;
   /* places you have heard least go first; ties are random, so trips differ */
-  const low=Math.min(...cand.map(n)), pool=cand.filter(x=>n(x)===low), f=pool[Math.floor(Math.random()*pool.length)];
+  const low=Math.min(...cand.map(n)); let pool=cand.filter(x=>n(x)===low);
+  const storied=pool.filter(x=>x.hist||x.town); if(storied.length) pool=storied;
+  const f=pool[Math.floor(Math.random()*pool.length)];
   const piece=f.chunks[n(f)%f.chunks.length];
   const again=n(f)>=1&&f.chunks.length>1, inTown=f.town&&G.toldTour[f.id];
   const lead = f.town ? (inTown?'More about '+f.title+'. ':again?'Back in '+f.title+'. ':(f.along<loc.along-200?'You are in ':'Coming into ')+f.title+'. ')
